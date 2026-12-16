@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LinkUp overlay</title>
+<style>
+  :root{ --accent:#ff5a1f; --tileBg:#101318; --tileLine:rgba(255,255,255,.08); --tagBg:rgba(10,12,16,.82); --tagText:#fff; }
+  body.light{ --tileBg:#f3f4f7; --tileLine:rgba(0,0,0,.10); --tagBg:rgba(255,255,255,.92); --tagText:#111; }
+  body.clear{ --tileBg:transparent; --tileLine:transparent; }
+  html,body{margin:0;width:1920px;height:1080px;overflow:hidden;background:transparent;
+    font-family:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+  #stage{position:absolute;inset:0}
+  #title{position:absolute;left:0;right:0;top:22px;text-align:center;font-weight:800;font-size:40px;letter-spacing:.5px;
+    color:#fff;text-shadow:0 3px 14px rgba(0,0,0,.6);transition:opacity .4s}
+  #title span{display:inline-block;padding:8px 26px;border-radius:14px;background:var(--accent)}
+  .tile{position:absolute;border-radius:18px;overflow:hidden;background:var(--tileBg);
+    box-shadow:0 0 0 3px var(--tileLine),0 10px 30px rgba(0,0,0,.35);
+    transition:left .45s cubic-bezier(.2,.8,.2,1),top .45s cubic-bezier(.2,.8,.2,1),width .45s cubic-bezier(.2,.8,.2,1),height .45s cubic-bezier(.2,.8,.2,1),box-shadow .2s,opacity .4s;
+    opacity:0}
+  body.clear .tile{box-shadow:none}
+  .tile.in{opacity:1}
+  .tile.talking{box-shadow:0 0 0 5px var(--accent),0 0 28px var(--accent)}
+  .tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .tile .off{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    font-size:64px;font-weight:800;color:var(--accent);opacity:.9}
+  .tile .off b{width:140px;height:140px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    background:rgba(127,127,127,.15);border:4px solid var(--accent)}
+  .tile .tag{position:absolute;left:14px;bottom:14px;max-width:calc(100% - 28px);display:flex;align-items:center;gap:8px;
+    padding:6px 14px 6px 10px;border-radius:10px;background:var(--tagBg);color:var(--tagText);
+    font-weight:700;font-size:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tile .tag i{width:10px;height:10px;border-radius:50%;background:var(--accent);flex:none}
+  .tile .tag .mute{font-style:normal;font-size:18px;opacity:.8}
+  body.nonames .tile .tag{display:none}
+  .tile.small .tag{font-size:17px;padding:4px 10px 4px 8px;left:10px;bottom:10px}
+  .tile.small .off b{width:90px;height:90px;font-size:40px}
+</style>
+</head>
+<body>
+<div id="stage"><div id="title" style="opacity:0"><span></span></div></div>
+<script src="/vendor/livekit-client.js"></script>
+<script>
+// OBS view: shows everyone who's ON SCREEN in a grid. No buttons, nothing ugly on stream.
+const { Room, RoomEvent, Track } = LivekitClient;
+const params = new URLSearchParams(location.search);
+const roomName = (params.get("room") || "").toLowerCase();
+const pass = params.get("pass") || "";
+const me = params.get("me") || "";            // your own name-ID, so your voice isn't played twice on your stream
+const silent = params.get("silent") === "1";  // preview mode: no sound at all
+const W = 1920, H = 1080, PAD = 36, GAP = 22;
+
+let room = null, state = {}, tiles = new Map(); // identity -> {el, video, joined}
+
+async function connect() {
+  try {
+    const r = await fetch(`/api/token?role=overlay&room=${encodeURIComponent(roomName)}&pass=${encodeURIComponent(pass)}`);
+    if (!r.ok) {
+      // Session not started (or bad link). Wait quietly and try again — never show errors on stream.
+      return setTimeout(connect, r.status === 404 ? 15000 : 60000);
+    }
+    const t = await r.json();
+    state = t.state;
+    room = new Room({ adaptiveStream: true, dynacast: true });
+    room
+      .on(RoomEvent.ParticipantConnected, () => { syncSubs(); layout(); })
+      .on(RoomEvent.ParticipantDisconnected, (p) => { removeTile(p.identity); layout(); })
+      .on(RoomEvent.TrackPublished, syncSubs)
+      .on(RoomEvent.TrackSubscribed, (track, pub, p) => {
+        if (track.kind === "video" && pub.source === Track.Source.Camera) { ensureTile(p); track.attach(tiles.get(p.identity).video); layout(); }
+        if (track.kind === "audio") { const el = track.attach(); el.dataset.id = p.identity; document.body.appendChild(el); applyVolumes(); }
+      })
+      .on(RoomEvent.TrackUnsubscribed, (track) => { track.detach().forEach(el => { if (el.tagName === "AUDIO") el.remove(); }); layout(); })
+      .on(RoomEvent.TrackMuted, layout).on(RoomEvent.TrackUnmuted, layout)
+      .on(RoomEvent.ActiveSpeakersChanged, talking)
+      .on(RoomEvent.RoomMetadataChanged, (m) => { state = { ...state, ...parse(m) }; syncSubs(); applyVolumes(); layout(); })
+      .on(RoomEvent.Disconnected, () => { clearAll(); room = null; setTimeout(connect, 5000); });
+    await room.connect(t.url, t.token, { autoSubscribe: false });
+    state = { ...state, ...parse(room.metadata) };
+    await room.startAudio().catch(() => {});
+    syncSubs(); layout();
+  } catch (e) {
+    console.log("Overlay retrying:", e.message);
+    room = null;
+    setTimeout(connect, 15000);
+  }
+}
+function parse(m) { try { return JSON.parse(m || "{}"); } catch { return {}; } }
+const isOn = (id) => (state.onscreen || []).includes(id);
+
+// Only download what's needed: cameras of people on screen, and their voices (never your own)
+function syncSubs() {
+  if (!room) return;
+  room.remoteParticipants.forEach(p => {
+    p.trackPublications.forEach(pub => {
+      if (pub.source === Track.Source.Camera) pub.setSubscribed(isOn(p.identity));
+      else if (pub.kind === "audio") pub.setSubscribed(!silent && !!state.voice && isOn(p.identity) && p.identity !== me);
+    });
+  });
+}
+function applyVolumes() {
+  if (!room) return;
+  const vols = state.volumes || {};
+  room.remoteParticipants.forEach(p => p.setVolume((vols[p.identity] ?? 100) / 100));
+}
+
+function ensureTile(p) {
+  if (tiles.has(p.identity)) return;
+  const el = document.createElement("div");
+  el.className = "tile";
+  el.innerHTML = `<video autoplay muted playsinline></video><div class="off"><b></b></div><div class="tag"><i></i><span></span><em class="mute"></em></div>`;
+  document.getElementById("stage").appendChild(el);
+  tiles.set(p.identity, { el, video: el.querySelector("video"), joined: p.joinedAt ? +p.joinedAt : Date.now() });
+  requestAnimationFrame(() => el.classList.add("in"));
+}
+function removeTile(id) {
+  const t = tiles.get(id); if (!t) return;
+  t.el.classList.remove("in"); setTimeout(() => t.el.remove(), 400); tiles.delete(id);
+}
+function clearAll() { [...tiles.keys()].forEach(removeTile); document.querySelectorAll("audio").forEach(a => a.remove()); }
+
+// Best grid for n tiles (16:9) inside a box
+function gridRects(n, box) {
+  let best = null;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const w = Math.min((box.w - GAP * (cols - 1)) / cols, ((box.h - GAP * (rows - 1)) / rows) * 16 / 9);
+    if (!best || w > best.w) best = { cols, rows, w };
+  }
+  if (!best) return [];
+  const tw = best.w, th = tw * 9 / 16, out = [];
+  const totalH = best.rows * th + (best.rows - 1) * GAP;
+  for (let i = 0; i < n; i++) {
+    const r = Math.floor(i / best.cols), c = i % best.cols;
+    const inRow = r === best.rows - 1 ? n - r * best.cols : best.cols; // center the last row
+    const rowW = inRow * tw + (inRow - 1) * GAP;
+    out.push({ x: box.x + (box.w - rowW) / 2 + c * (tw + GAP), y: box.y + (box.h - totalH) / 2 + r * (th + GAP), w: tw, h: th });
+  }
+  return out;
+}
+
+function layout() {
+  if (!room) return;
+  document.body.className = (state.theme || "dark") + (state.names === false ? " nonames" : "");
+  document.documentElement.style.setProperty("--accent", state.accent || "#ff5a1f");
+  const titleEl = document.getElementById("title");
+  titleEl.querySelector("span").textContent = state.title || "";
+  titleEl.style.opacity = state.title ? 1 : 0;
+
+  const people = [...room.remoteParticipants.values()].filter(p => isOn(p.identity));
+  people.forEach(ensureTile);
+  [...tiles.keys()].forEach(id => { if (!people.some(p => p.identity === id)) removeTile(id); });
+  people.sort((a, b) => tiles.get(a.identity).joined - tiles.get(b.identity).joined);
+
+  const top = state.title ? 110 : PAD;
+  const area = { x: PAD, y: top, w: W - PAD * 2, h: H - top - PAD };
+  let rects;
+  const spot = state.layout === "spotlight" ? people.findIndex(p => p.identity === state.spotlight) : -1;
+  if (spot >= 0 && people.length > 1) {
+    const [sp] = people.splice(spot, 1); people.unshift(sp);
+    const m = people.length - 1;
+    // Try 1–3 side columns; keep side cameras at least 300px wide, make the big one as large as possible
+    let best = null;
+    for (let c = 1; c <= 3; c++) {
+      const rows = Math.ceil(m / c);
+      const sh = (area.h - GAP * (rows - 1)) / rows, sw = Math.min(sh * 16 / 9, 560);
+      const sideW = c * sw + (c - 1) * GAP;
+      const bigW = Math.min(area.w - sideW - GAP, area.h * 16 / 9);
+      const score = bigW * bigW + m * sw * sw * 0.5 - (sw < 300 ? 1e9 : 0);
+      if (!best || score > best.score) best = { score, sideW, bigW };
+    }
+    const off = (area.w - (best.bigW + GAP + best.sideW)) / 2;
+    const bh = best.bigW * 9 / 16;
+    const big = { x: area.x + off, y: area.y + (area.h - bh) / 2, w: best.bigW, h: bh };
+    const side = { x: big.x + best.bigW + GAP, y: area.y, w: best.sideW, h: area.h };
+    rects = [big, ...gridRects(m, side)];
+  } else {
+    rects = gridRects(people.length, area);
+  }
+
+  people.forEach((p, i) => {
+    const t = tiles.get(p.identity), r = rects[i];
+    Object.assign(t.el.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px" });
+    t.el.classList.toggle("small", r.w < 520);
+    const camOn = p.isCameraEnabled;
+    t.video.style.display = camOn ? "" : "none";
+    t.el.querySelector(".off").style.display = camOn ? "none" : "flex";
+    const nm = p.name || p.identity;
+    t.el.querySelector(".off b").textContent = nm.slice(0, 1).toUpperCase();
+    t.el.querySelector(".tag span").textContent = nm;
+    t.el.querySelector(".tag .mute").textContent = state.voice && !p.isMicrophoneEnabled ? "🔇" : "";
+  });
+  talking();
+}
+function talking() {
+  if (!room) return;
+  const on = new Set(room.activeSpeakers.map(p => p.identity));
+  tiles.forEach((t, id) => t.el.classList.toggle("talking", on.has(id)));
+}
+connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Host panel — HeikHub Connect</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><span class="dot"></span><span data-appname>HeikHub Connect</span> <span class="pill" id="codePill"></span></div>
+  <div class="msg" id="topMsg"></div>
+
+  <div id="panel" class="hide">
+    <div class="grid2">
+      <div class="card">
+        <h2>1. Invite people</h2>
+        <small class="muted">This link stays the same every session — you can pin it in your Discord.</small>
+        <div class="linkbox"><input type="text" id="inviteUrl" readonly><button id="copyInvite" class="primary">Copy</button></div>
+        <h2 style="margin-top:20px">2. Join with your own camera</h2>
+        <small class="muted">You're one of the cameras too. This opens the join page in a new tab, and you go straight on screen.</small><br>
+        <a class="btn" id="joinSelf" target="_blank" style="margin-top:8px">📷 Join with my camera</a>
+        <h2 style="margin-top:20px">Run this panel inside OBS (optional)</h2>
+        <small class="muted">OBS → <b>Docks</b> → <b>Custom Browser Docks</b> → paste this link. Keep it private — it controls the room.</small>
+        <div class="linkbox"><input type="text" id="hostUrl" readonly><button id="copyHost">Copy</button></div>
+      </div>
+
+      <div class="card">
+        <h2>Show settings</h2>
+        <label for="title">Title on screen</label>
+        <div class="row"><input type="text" id="title" maxlength="40" placeholder="(none)"><button id="saveTitle">Set</button></div>
+        <label>Layout</label>
+        <div class="radio">
+          <label><input type="radio" name="layout" value="grid"> Grid</label>
+          <label><input type="radio" name="layout" value="spotlight"> Spotlight one person</label>
+        </div>
+        <label>Look</label>
+        <div class="row">
+          <select id="theme" style="width:auto">
+            <option value="dark">Dark frames</option>
+            <option value="light">Light frames</option>
+            <option value="clear">No frames</option>
+          </select>
+          <input type="color" id="accent" title="Accent color">
+          <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input type="checkbox" id="names"> Name tags</label>
+        </div>
+        <label>Voice</label>
+        <div class="radio">
+          <label><input type="radio" name="voice" value="on"> Built-in voice</label>
+          <label><input type="radio" name="voice" value="off"> Discord / other</label>
+        </div>
+        <label>Green room</label>
+        <div class="radio">
+          <label><input type="checkbox" id="greenroom"> New people wait for me to admit them</label>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid2" style="margin-top:18px">
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0">Green room <span class="pill wait" id="waitCount">0</span></h2>
+          <button class="small primary hide" id="admitAll">Admit everyone</button>
+        </div>
+        <small class="muted">Connected but not on stream yet. Other streamers can hear them through their headphones, but viewers can't.</small>
+        <div class="people" id="waiting" style="margin-top:12px"></div>
+        <p class="sub hide" id="noWait" style="margin-top:12px">Nobody waiting.</p>
+
+        <div class="row" style="justify-content:space-between;margin-top:22px">
+          <h2 style="margin:0">On screen <span class="pill on" id="onCount">0</span></h2>
+        </div>
+        <div class="people" id="onscreen" style="margin-top:12px"></div>
+        <p class="sub hide" id="noOn" style="margin-top:12px">Nobody on screen yet. Send the invite link!</p>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0">Overlay preview</h2>
+          <button id="previewBtn" class="small">Show preview</button>
+        </div>
+        <small class="muted">The preview uses extra data, so it's off until you need it. It's silent.</small>
+        <div class="frame hide" id="frame" style="margin-top:10px"><iframe id="previewFrame"></iframe></div>
+        <button class="danger" id="endBtn" style="margin-top:18px">End session for everyone</button>
+        <p class="sub" style="margin-top:8px;font-size:13px">Everyone's links keep working for next time. If you forget, the session ends by itself after a while with no cameras.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/vendor/livekit-client.js"></script>
+<script src="/common.js"></script>
+<script>
+const { Room, RoomEvent } = LivekitClient;
+const $ = id => document.getElementById(id);
+const roomName = (LU.qs("room") || "").toLowerCase();
+const key = LU.qs("key") || "";
+let room = null, state = {}, pass = "";
+
+(async () => {
+  await LU.config();
+  $("codePill").textContent = "Room: " + roomName;
+  try {
+    const t = await LU.api(`/api/token?role=host&room=${roomName}&key=${encodeURIComponent(key)}`);
+    state = t.state; pass = t.pass;
+    room = new Room();
+    room
+      .on(RoomEvent.ParticipantConnected, render).on(RoomEvent.ParticipantDisconnected, render)
+      .on(RoomEvent.TrackPublished, render).on(RoomEvent.TrackUnpublished, render)
+      .on(RoomEvent.TrackMuted, render).on(RoomEvent.TrackUnmuted, render)
+      .on(RoomEvent.ActiveSpeakersChanged, render)
+      .on(RoomEvent.RoomMetadataChanged, (m) => { state = { ...state, ...LU.parseState(m) }; fillSettings(); render(); })
+      .on(RoomEvent.Disconnected, () => LU.msg($("topMsg"), "This session has ended. Go back to the home page to start a new one — everyone's links stay the same.", "err"));
+    await room.connect(t.url, t.token, { autoSubscribe: false });
+    state = { ...state, ...LU.parseState(room.metadata) };
+    $("panel").classList.remove("hide");
+    const base = LU.base();
+    $("inviteUrl").value = `${base}/join?room=${roomName}&pass=${pass}`;
+    $("joinSelf").href = `/join?room=${roomName}&pass=${pass}&key=${encodeURIComponent(key)}`;
+    $("hostUrl").value = `${base}/host?room=${roomName}&key=${key}`;
+    fillSettings(); render();
+  } catch (e) {
+    LU.msg($("topMsg"), e.message.includes("hasn't started")
+      ? "No session is running. Start one from the home page."
+      : e.message, "err");
+  }
+})();
+
+async function patch(p) {
+  try { const r = await LU.post("/api/host/state", { room: roomName, key, patch: p }); state = r.state; fillSettings(); render(); }
+  catch (e) { LU.msg($("topMsg"), e.message, "err"); }
+}
+async function act(action, identity) {
+  try { await LU.post("/api/host/" + action, { room: roomName, key, identity }); }
+  catch (e) { LU.msg($("topMsg"), e.message, "err"); }
+}
+
+function fillSettings() {
+  if (document.activeElement !== $("title")) $("title").value = state.title || "";
+  document.querySelectorAll("input[name=layout]").forEach(r => r.checked = r.value === state.layout);
+  document.querySelectorAll("input[name=voice]").forEach(r => r.checked = (r.value === "on") === !!state.voice);
+  $("theme").value = state.theme; $("accent").value = state.accent;
+  $("names").checked = state.names !== false; $("greenroom").checked = !!state.greenroom;
+  document.documentElement.style.setProperty("--accent", state.accent);
+}
+$("saveTitle").onclick = () => patch({ title: $("title").value });
+$("title").addEventListener("keydown", e => { if (e.key === "Enter") $("saveTitle").click(); });
+document.querySelectorAll("input[name=layout]").forEach(r => r.onchange = () => {
+  const p = { layout: r.value };
+  if (r.value === "spotlight" && !state.spotlight) { const first = (state.onscreen || [])[0]; if (first) p.spotlight = first; }
+  patch(p);
+});
+document.querySelectorAll("input[name=voice]").forEach(r => r.onchange = () => patch({ voice: r.value === "on" }));
+$("theme").onchange = () => patch({ theme: $("theme").value });
+$("accent").onchange = () => patch({ accent: $("accent").value });
+$("names").onchange = () => patch({ names: $("names").checked });
+$("greenroom").onchange = () => patch({ greenroom: $("greenroom").checked });
+$("admitAll").onclick = () => patch({ show: waitingIds() });
+
+$("copyInvite").onclick = () => LU.copy($("inviteUrl").value, $("copyInvite"));
+$("copyHost").onclick = () => LU.copy($("hostUrl").value, $("copyHost"));
+$("previewBtn").onclick = () => {
+  const show = $("frame").classList.contains("hide");
+  $("frame").classList.toggle("hide", !show);
+  $("previewBtn").textContent = show ? "Hide preview" : "Show preview";
+  $("previewFrame").src = show ? `/overlay?room=${roomName}&pass=${pass}&silent=1` : "about:blank";
+  scaleFrame();
+};
+function scaleFrame() { const f = $("frame"); $("previewFrame").style.transform = `scale(${f.clientWidth / 1920})`; }
+window.addEventListener("resize", scaleFrame);
+$("endBtn").onclick = async () => {
+  if (!confirm("End the session for everyone? Their cameras will disconnect. (All links keep working for next time.)")) return;
+  await act("end");
+};
+
+const people = () => room ? [...room.remoteParticipants.values()] : [];
+const waitingIds = () => people().filter(p => !(state.onscreen || []).includes(p.identity)).map(p => p.identity);
+
+let dragging = false; // don't redraw the list while you're dragging a volume slider
+function render() {
+  if (!room || dragging) return;
+  const on = new Set(state.onscreen || []);
+  const speaking = new Set(room.activeSpeakers.map(p => p.identity));
+  const all = people();
+  const wait = all.filter(p => !on.has(p.identity)), live = all.filter(p => on.has(p.identity));
+  $("waitCount").textContent = wait.length; $("onCount").textContent = live.length;
+  $("noWait").classList.toggle("hide", wait.length > 0); $("noOn").classList.toggle("hide", live.length > 0);
+  $("admitAll").classList.toggle("hide", wait.length < 2);
+
+  const status = (p) => `${p.isCameraEnabled ? "📷 camera on" : "🚫 camera off"}${state.voice ? (p.isMicrophoneEnabled ? " · 🎙 mic on" : " · 🔇 muted") : ""}`;
+  $("waiting").innerHTML = wait.map(p => {
+    const id = esc(p.identity);
+    return `<div class="person ${speaking.has(p.identity) ? "talking" : ""}">
+      <div style="flex:1 1 100%;min-width:0"><div class="nm">${esc(p.name || p.identity)}</div><div class="st">${status(p)}</div></div>
+      <button class="small primary" data-a="admit" data-id="${id}">✅ Admit</button>
+      ${state.voice ? `<button class="small" data-a="mute" data-id="${id}">Mute</button>` : ""}
+      <button class="small danger" data-a="remove" data-id="${id}">Remove</button>
+    </div>`;
+  }).join("");
+
+  const vols = state.volumes || {};
+  $("onscreen").innerHTML = live.map(p => {
+    const id = esc(p.identity), isSpot = state.layout === "spotlight" && state.spotlight === p.identity;
+    const v = vols[p.identity] ?? 100;
+    return `<div class="person ${speaking.has(p.identity) ? "talking" : ""}">
+      <div style="flex:1 1 100%;min-width:0"><div class="nm">${esc(p.name || p.identity)}</div><div class="st">${status(p)}</div></div>
+      <button class="small ${isSpot ? "on" : ""}" data-a="spot" data-id="${id}">⭐ Spotlight</button>
+      <button class="small" data-a="offstage" data-id="${id}">To green room</button>
+      ${state.voice ? `<button class="small" data-a="mute" data-id="${id}">Mute</button>
+      <span class="vol">🔊 <input type="range" min="0" max="100" step="5" value="${v}" data-id="${id}"> <span>${v}%</span></span>` : ""}
+      <button class="small danger" data-a="remove" data-id="${id}">Remove</button>
+    </div>`;
+  }).join("");
+}
+
+function onPeopleClick(e) {
+  const b = e.target.closest("button"); if (!b) return;
+  const id = b.dataset.id;
+  if (b.dataset.a === "admit") patch({ show: [id] });
+  if (b.dataset.a === "offstage") patch(state.spotlight === id ? { hide: [id], layout: "grid", spotlight: null } : { hide: [id] });
+  if (b.dataset.a === "spot") {
+    const off = state.layout === "spotlight" && state.spotlight === id;
+    patch(off ? { layout: "grid", spotlight: null } : { layout: "spotlight", spotlight: id });
+  }
+  if (b.dataset.a === "mute") act("mute", id);
+  if (b.dataset.a === "remove" && confirm("Remove this person from the room?")) act("remove", id);
+}
+$("waiting").onclick = onPeopleClick;
+$("onscreen").onclick = onPeopleClick;
+// Volume slider: show the number while dragging, save when you let go
+$("onscreen").addEventListener("input", (e) => { if (e.target.type === "range") e.target.nextElementSibling.textContent = e.target.value + "%"; });
+$("onscreen").addEventListener("pointerdown", (e) => { if (e.target.type === "range") dragging = true; });
+$("onscreen").addEventListener("change", (e) => { if (e.target.type === "range") { dragging = false; patch({ volume: { id: e.target.dataset.id, value: Number(e.target.value) } }); } });
+
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+</script>
+</body>
+</html>

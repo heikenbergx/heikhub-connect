@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HeikHub Connect</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap" style="max-width:720px">
+  <div class="brand"><span class="dot"></span><span data-appname>HeikHub Connect</span></div>
+  <h1>Put your whole crew on screen.</h1>
+  <p class="sub">Start a session, send your invite link, and everyone's camera shows up in one grid that each streamer has in OBS.<br>
+  <b>Joining someone?</b> Just open the invite link they sent you — you don't need this page.</p>
+
+  <div class="card">
+    <h2>Start a session</h2>
+    <label for="room">Room name (stays the same every time — it's part of all your links)</label>
+    <input type="text" id="room" maxlength="20" placeholder="heik">
+    <label for="pw">Host password</label>
+    <input type="password" id="pw" placeholder="The HOST_PASSWORD you set up">
+    <label for="title">Show title (optional)</label>
+    <input type="text" id="title" maxlength="40" placeholder="Friday Night Squad">
+    <label>How will everyone talk?</label>
+    <div class="radio">
+      <label><input type="radio" name="voice" value="on" checked> Built-in voice (headphones)</label>
+      <label><input type="radio" name="voice" value="off"> Discord / other app</label>
+    </div>
+    <label>Green room</label>
+    <div class="radio">
+      <label><input type="checkbox" id="greenroom" checked> New people wait until I click Admit</label>
+    </div>
+    <button class="primary big" id="start">Start session</button>
+    <div class="msg" id="msg"></div>
+  </div>
+</div>
+<script src="/common.js"></script>
+<script>
+LU.config();
+const $ = id => document.getElementById(id);
+$("room").value = LU.store.get("hhc-room") || "";
+$("start").onclick = async () => {
+  const room = $("room").value.trim().toLowerCase();
+  if (!/^[a-z0-9-]{3,20}$/.test(room)) return LU.msg($("msg"), "Room name: 3–20 letters, numbers or dashes (no spaces).", "err");
+  $("start").disabled = true;
+  LU.msg($("msg"), "Starting…", "info");
+  try {
+    const r = await LU.post("/api/session", {
+      room, password: $("pw").value, title: $("title").value,
+      voice: document.querySelector("input[name=voice]:checked").value === "on",
+      greenroom: $("greenroom").checked
+    });
+    LU.store.set("hhc-room", r.room);
+    location.href = `/host?room=${r.room}&key=${r.hostKey}`;
+  } catch (e) {
+    LU.msg($("msg"), e.message, "err");
+    $("start").disabled = false;
+  }
+};
+$("pw").addEventListener("keydown", e => { if (e.key === "Enter") $("start").click(); });
+</script>
+</body>
+</html>
