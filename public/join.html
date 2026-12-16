@@ -25,6 +25,11 @@
         <input type="text" id="name" maxlength="24" placeholder="YourStreamName">
         <label for="cam">Camera</label>
         <select id="cam"><option>Loading…</option></select>
+        <label for="quality">Camera quality</label>
+        <select id="quality">
+          <option value="720">Standard (720p) — easier on your internet</option>
+          <option value="1080">High (1080p) — sharper when you're big on screen</option>
+        </select>
         <small class="muted">Want your green screen, filters or frame? In OBS click <b>Start Virtual Camera</b>, then pick "OBS Virtual Camera" here.</small>
         <div class="warn hide" id="vcamWarn">
           <b>Using OBS Virtual Camera? Do this once so the grid doesn't show up inside itself:</b><br>
@@ -73,7 +78,8 @@
         </div>
         <div class="msg" id="liveMsg"></div>
         <h2 style="margin-top:18px">In the room</h2>
-        <div class="people" id="people"></div>
+        <small class="muted">Want just one person's camera in your own layout? Click <b>📋 Camera link</b> next to their name, then in OBS: <b>+</b> → <b>Browser</b> → paste → Width <b>1920</b>, Height <b>1080</b>. Resize and crop it however you like. These links never change either.</small>
+        <div class="people" id="people" style="margin-top:10px"></div>
       </div>
     </div>
   </div>
@@ -94,6 +100,12 @@ const roomName = (LU.qs("room") || "").toLowerCase();
 const pass = LU.qs("pass") || "";
 const hostKey = LU.qs("key") || "";        // only present when the host opens this from the host panel
 let voice = true, state = {}, roomOpen = false;
+// Camera quality settings. Smaller copies (simulcast layers) are sent too, so a small grid tile never downloads the big version.
+const QUALITY = {
+  "720":  { res: () => VideoPresets.h720.resolution,  layers: () => [VideoPresets.h180, VideoPresets.h360], maxBitrate: 1_700_000 },
+  "1080": { res: () => VideoPresets.h1080.resolution, layers: () => [VideoPresets.h360, VideoPresets.h720], maxBitrate: 3_000_000 }
+};
+const quality = () => QUALITY[$("quality").value] ? $("quality").value : "720";
 let previewVideo = null, previewAudio = null, room = null, myId = null, meterStop = null, wantMic = true;
 
 // ---------- Step 1: check room + load devices ----------
@@ -176,7 +188,7 @@ function checkVcam() {
 async function usePreviewCam(deviceId) {
   if (previewVideo) previewVideo.stop();
   try {
-    previewVideo = await createLocalVideoTrack({ deviceId: deviceId || undefined, resolution: VideoPresets.h720.resolution });
+    previewVideo = await createLocalVideoTrack({ deviceId: deviceId || undefined, resolution: QUALITY[quality()].res() });
     previewVideo.attach($("preview"));
     $("previewEmpty").classList.add("hide");
   } catch (e) {
@@ -207,6 +219,8 @@ function runMeter(track, bar) {
   })();
   return () => { on = false; ctx.close(); };
 }
+$("quality").value = LU.store.get("hhc-quality") || "720";
+$("quality").onchange = () => { LU.store.set("hhc-quality", $("quality").value); usePreviewCam($("cam").value); };
 $("cam").onchange = () => { LU.store.set("hhc-cam", $("cam").value); checkVcam(); usePreviewCam($("cam").value); };
 $("mic").onchange = () => { LU.store.set("hhc-mic", $("mic").value); usePreviewMic($("mic").value); };
 $("name").addEventListener("keydown", e => { if (e.key === "Enter" && !$("connect").disabled) $("connect").click(); });
@@ -240,7 +254,13 @@ $("connect").onclick = async () => {
     state = { ...state, ...LU.parseState(room.metadata) };
 
     if (previewVideo) {
-      await room.localParticipant.publishTrack(previewVideo, { source: Track.Source.Camera });
+      const q = QUALITY[quality()];
+      await room.localParticipant.publishTrack(previewVideo, {
+        source: Track.Source.Camera,
+        simulcast: true,
+        videoSimulcastLayers: q.layers(),
+        videoEncoding: { maxBitrate: q.maxBitrate, maxFramerate: 30 }
+      });
       previewVideo.attach($("selfView"));
     }
     if (meterStop) { meterStop(); meterStop = null; }
@@ -351,8 +371,16 @@ function renderPeople() {
       <span class="nm" style="flex:1">${esc(p.name || p.identity)}${p.isLocal ? " (you)" : ""}</span>
       <span class="pill ${on.has(p.identity) ? "on" : "wait"}">${on.has(p.identity) ? "on screen" : "green room"}</span>
       <span class="st">${p.isCameraEnabled ? "📷" : "🚫📷"} ${voice ? (p.isMicrophoneEnabled ? "🎙" : "🔇") : ""}</span>
+      ${p.isLocal ? "" : `<button class="small" data-cam="${esc(p.identity)}">📋 Camera link</button>`}
     </div>`).join("");
 }
+// Copy a single-camera OBS link for one person
+$("people").onclick = (e) => {
+  const b = e.target.closest("button[data-cam]"); if (!b) return;
+  const url = `${LU.base()}/overlay?room=${roomName}&pass=${encodeURIComponent(pass)}&me=${encodeURIComponent(myId)}&only=${encodeURIComponent(b.dataset.cam)}`;
+  LU.copy(url, b);
+  LU.msg($("liveMsg"), "Camera link copied. In OBS: + → Browser → paste → 1920 × 1080. Don't put this and the full grid in the same scene, or you'll hear that person twice.", "ok");
+};
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 window.addEventListener("beforeunload", (e) => { if (room && room.state === "connected") { e.preventDefault(); e.returnValue = ""; } });
 </script>
