@@ -182,7 +182,7 @@ async function fillDevices() {
 }
 function checkVcam() {
   const label = ($("cam").selectedOptions[0] || {}).textContent || "";
-  $("vcamWarn").classList.toggle("hide", !/obs|virtual/i.test(label));
+  $("vcamWarn").classList.toggle("hide", !/\bobs\b/i.test(label)); // only OBS's own Virtual Camera can loop the grid
 }
 
 async function usePreviewCam(deviceId) {
