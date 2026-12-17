@@ -21,7 +21,7 @@
         <small class="muted" id="meterLabel">Mic level — talk and this bar should move</small>
       </div>
       <div class="card">
-        <label for="name">Your name (shows under your camera)</label>
+        <label for="name" id="nameLabel">Your name (shows under your camera)</label>
         <input type="text" id="name" maxlength="24" placeholder="YourStreamName">
         <label for="cam">Camera</label>
         <select id="cam"><option>Loading…</option></select>
@@ -55,7 +55,7 @@
     <p class="sub" id="liveSub"></p>
     <div class="msg" id="stageMsg"></div>
     <div class="grid2" style="margin-top:12px">
-      <div class="card">
+      <div class="card" id="obsCard">
         <h2>Add the camera grid to your OBS</h2>
         <p class="sub" style="margin:0 0 8px"><b>This link never changes.</b> Set it up once and it works every time you join this room with the same name.</p>
         <ol class="steps">
@@ -74,6 +74,7 @@
           <button id="camBtn">📷 Camera on</button>
           <button id="micBtn">🎙 Mic on</button>
           <button id="audioBtn" class="hide primary">🔊 Click to hear others</button>
+          <button id="buildBtn">＋ Add a build camera</button>
           <button id="leaveBtn" class="danger">Leave</button>
         </div>
         <div class="msg" id="liveMsg"></div>
@@ -99,6 +100,13 @@ const $ = id => document.getElementById(id);
 const roomName = (LU.qs("room") || "").toLowerCase();
 const pass = LU.qs("pass") || "";
 const hostKey = LU.qs("key") || "";        // only present when the host opens this from the host panel
+// Build-camera mode: a second, video-only camera (e.g. pointed at your Lego build). No mic, no sound.
+const isBuild = LU.qs("cam") === "build";
+const KEY_CAM = isBuild ? "hhc-cam2" : "hhc-cam", KEY_Q = isBuild ? "hhc-quality2" : "hhc-quality";
+if (isBuild) {
+  document.title = "Build camera — HeikHub Connect";
+  $("nameLabel").textContent = "Your name — type it exactly like your main camera";
+}
 let voice = true, state = {}, roomOpen = false;
 // Camera quality settings. Smaller copies (simulcast layers) are sent too, so a small grid tile never downloads the big version.
 const QUALITY = {
@@ -124,8 +132,8 @@ async function checkRoom() {
     roomOpen = info.open;
     if (info.open) {
       voice = info.voice;
-      $("roomTitle").textContent = info.title ? `Join "${info.title}"` : "Join the room";
-      $("roomSub").textContent = "Pick your camera, then hit Connect.";
+      $("roomTitle").textContent = isBuild ? "Add your build camera" : (info.title ? `Join "${info.title}"` : "Join the room");
+      $("roomSub").textContent = isBuild ? "Pick the camera pointed at your build, then hit Connect." : "Pick your camera, then hit Connect.";
     } else {
       $("roomTitle").textContent = "Waiting for the host";
       $("roomSub").textContent = "The session hasn't started yet. Set up your camera now — Connect lights up as soon as the host starts.";
@@ -144,6 +152,11 @@ let devicesReady = false;
 function updateConnect() { $("connect").disabled = !(roomOpen && devicesReady); }
 
 function showVoiceNote() {
+  if (isBuild) {
+    ["micWrap", "meterWrap", "meterLabel"].forEach(id => $(id).classList.add("hide"));
+    $("voiceNote").innerHTML = "📷 <b>Build camera:</b> this sends a second camera only — no mic, no sound. Keep your main join tab open too.";
+    return;
+  }
   $("micWrap").classList.toggle("hide", !voice);
   $("meterWrap").classList.toggle("hide", !voice);
   $("meterLabel").classList.toggle("hide", !voice);
@@ -158,14 +171,14 @@ async function startPreview() {
     return;
   }
   try {
-    const s = await navigator.mediaDevices.getUserMedia({ video: true, audio: true }); // ask permission so device names show
+    const s = await navigator.mediaDevices.getUserMedia({ video: true, audio: !isBuild }); // ask permission so device names show
     s.getTracks().forEach(t => t.stop());
   } catch (e) {
     LU.msg($("setupMsg"), "Your browser blocked the camera or mic. Click the camera icon in the address bar, allow both, then refresh.", "err");
   }
   try { await fillDevices(); } catch {}
   await usePreviewCam($("cam").value);
-  await usePreviewMic($("mic").value);
+  if (!isBuild) await usePreviewMic($("mic").value);
   devicesReady = true; updateConnect();
 }
 
@@ -176,7 +189,7 @@ async function fillDevices() {
     sel.innerHTML = list.map((d, i) => `<option value="${d.deviceId}">${esc(d.label || kind + " " + (i + 1))}</option>`).join("") || "<option value=''>None found</option>";
     if (saved && list.some(d => d.deviceId === saved)) sel.value = saved;
   };
-  fill($("cam"), "videoinput", LU.store.get("hhc-cam"));
+  fill($("cam"), "videoinput", LU.store.get(KEY_CAM));
   fill($("mic"), "audioinput", LU.store.get("hhc-mic"));
   checkVcam();
 }
@@ -219,9 +232,9 @@ function runMeter(track, bar) {
   })();
   return () => { on = false; ctx.close(); };
 }
-$("quality").value = LU.store.get("hhc-quality") || "720";
-$("quality").onchange = () => { LU.store.set("hhc-quality", $("quality").value); usePreviewCam($("cam").value); };
-$("cam").onchange = () => { LU.store.set("hhc-cam", $("cam").value); checkVcam(); usePreviewCam($("cam").value); };
+$("quality").value = LU.store.get(KEY_Q) || "720";
+$("quality").onchange = () => { LU.store.set(KEY_Q, $("quality").value); usePreviewCam($("cam").value); };
+$("cam").onchange = () => { LU.store.set(KEY_CAM, $("cam").value); checkVcam(); usePreviewCam($("cam").value); };
 $("mic").onchange = () => { LU.store.set("hhc-mic", $("mic").value); usePreviewMic($("mic").value); };
 $("name").addEventListener("keydown", e => { if (e.key === "Enter" && !$("connect").disabled) $("connect").click(); });
 
@@ -233,7 +246,7 @@ $("connect").onclick = async () => {
   $("connect").disabled = true;
   LU.msg($("setupMsg"), "Connecting…", "info");
   try {
-    const t = await LU.api(`/api/token?role=guest&room=${roomName}&pass=${encodeURIComponent(pass)}&name=${encodeURIComponent(name)}${hostKey ? "&key=" + encodeURIComponent(hostKey) : ""}`);
+    const t = await LU.api(`/api/token?role=guest&room=${roomName}&pass=${encodeURIComponent(pass)}&name=${encodeURIComponent(name)}${isBuild ? "&kind=build" : ""}${hostKey ? "&key=" + encodeURIComponent(hostKey) : ""}`);
     myId = t.identity;
     state = t.state; voice = state.voice;
 
@@ -278,7 +291,7 @@ function wireRoomEvents() {
     .on(RoomEvent.ParticipantConnected, renderPeople)
     .on(RoomEvent.ParticipantDisconnected, renderPeople)
     .on(RoomEvent.ActiveSpeakersChanged, renderPeople)
-    .on(RoomEvent.TrackPublished, (pub) => { if (pub.kind === "audio") pub.setSubscribed(voice); renderPeople(); })
+    .on(RoomEvent.TrackPublished, (pub) => { if (pub.kind === "audio" && !isBuild) pub.setSubscribed(voice); renderPeople(); })
     .on(RoomEvent.TrackSubscribed, (track, pub, p) => {
       if (track.kind === "audio") { const el = track.attach(); el.dataset.lu = "1"; document.body.appendChild(el); applyVolumes(); }
     })
@@ -308,6 +321,7 @@ function wireRoomEvents() {
 // Turn voice on/off to match the room setting
 async function syncVoice() {
   if (!room) return;
+  if (isBuild) { updateButtons(); return; } // build camera: never sends or plays sound
   await room.localParticipant.setMicrophoneEnabled(voice && wantMic,
     { deviceId: $("mic").value || undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true }).catch(() => {});
   room.remoteParticipants.forEach(p => p.audioTrackPublications.forEach(pub => pub.setSubscribed(voice)));
@@ -338,9 +352,21 @@ function showLive() {
   $("overlayUrl").value = url;
   $("dragLink").href = url + "&layer-width=1920&layer-height=1080"; // OBS reads these when you drop a link on it
   $("audioStep").classList.toggle("hide", !voice);
-  $("micBtn").classList.toggle("hide", !voice);
+  $("micBtn").classList.toggle("hide", !voice || isBuild);
+  if (isBuild) {
+    $("obsCard").classList.add("hide");
+    $("buildBtn").classList.add("hide");
+    $("liveTitle").textContent = "Build camera connected";
+    $("liveSub").textContent = "Keep this tab open while you're live (minimizing is fine). Close it or click Leave to remove the build camera.";
+    LU.msg($("stageMsg"), onScreen ? "Your build camera is on screen." : "Your build camera is waiting in the green room — it comes on screen when you do.", onScreen ? "ok" : "info");
+  }
   renderPeople(); updateButtons();
 }
+// Open a second tab for a camera pointed at your build
+$("buildBtn").onclick = () => {
+  window.open(`/join?room=${roomName}&pass=${encodeURIComponent(pass)}&cam=build${hostKey ? "&key=" + encodeURIComponent(hostKey) : ""}`, "_blank");
+  LU.msg($("liveMsg"), "A new tab opened for your build camera. Use the same name, pick your second camera, and hit Connect. Keep both tabs open.", "info");
+};
 $("dragLink").onclick = (e) => { e.preventDefault(); LU.copy($("overlayUrl").value, null); LU.msg($("liveMsg"), "Link copied. Drag the box into OBS, or paste the link into a Browser source.", "ok"); };
 $("copyOverlay").onclick = () => LU.copy($("overlayUrl").value, $("copyOverlay"));
 

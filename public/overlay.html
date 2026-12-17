@@ -31,6 +31,10 @@
   .tile .tag i{width:10px;height:10px;border-radius:50%;background:var(--accent);flex:none}
   .tile .tag .mute{font-style:normal;font-size:18px;opacity:.8}
   body.nonames .tile .tag{display:none}
+  /* Single-camera mode: just the video, filling the whole source */
+  body.solo .tile{border-radius:0;box-shadow:none !important;background:transparent;transition:opacity .4s}
+  body.solo .tile .off, body.solo .tile .tag, body.solo #title{display:none !important}
+  body.solo.showtag .tile .tag{display:flex !important}
   .tile.small .tag{font-size:17px;padding:4px 10px 4px 8px;left:10px;bottom:10px}
   .tile.small .off b{width:90px;height:90px;font-size:40px}
 </style>
@@ -46,6 +50,8 @@ const roomName = (params.get("room") || "").toLowerCase();
 const pass = params.get("pass") || "";
 const me = params.get("me") || "";            // your own name-ID, so your voice isn't played twice on your stream
 const silent = params.get("silent") === "1";  // preview mode: no sound at all
+const only = params.get("only") || "";        // single-camera mode: show just this one person
+const showTag = params.get("tag") === "1";    // single-camera mode: add their name tag
 const W = 1920, H = 1080, PAD = 36, GAP = 22;
 
 let room = null, state = {}, tiles = new Map(); // identity -> {el, video, joined}
@@ -85,14 +91,18 @@ async function connect() {
 }
 function parse(m) { try { return JSON.parse(m || "{}"); } catch { return {}; } }
 const isOn = (id) => (state.onscreen || []).includes(id);
+// Build cameras are second, video-only cameras (e.g. pointed at a Lego build)
+function info(p) { try { return JSON.parse(p.metadata || "{}"); } catch { return {}; } }
+const isBuildCam = (p) => info(p).kind === "build";
 
 // Only download what's needed: cameras of people on screen, and their voices (never your own)
 function syncSubs() {
   if (!room) return;
   room.remoteParticipants.forEach(p => {
     p.trackPublications.forEach(pub => {
-      if (pub.source === Track.Source.Camera) pub.setSubscribed(isOn(p.identity));
-      else if (pub.kind === "audio") pub.setSubscribed(!silent && !!state.voice && isOn(p.identity) && p.identity !== me);
+      const wanted = isOn(p.identity) && (!only || p.identity === only);
+      if (pub.source === Track.Source.Camera) pub.setSubscribed(wanted);
+      else if (pub.kind === "audio") pub.setSubscribed(wanted && !silent && !!state.voice && p.identity !== me);
     });
   });
 }
@@ -139,21 +149,28 @@ function gridRects(n, box) {
 
 function layout() {
   if (!room) return;
-  document.body.className = (state.theme || "dark") + (state.names === false ? " nonames" : "");
+  document.body.className = only ? ("solo" + (showTag ? " showtag" : ""))
+    : (state.theme || "dark") + (state.names === false ? " nonames" : "");
   document.documentElement.style.setProperty("--accent", state.accent || "#ff5a1f");
   const titleEl = document.getElementById("title");
   titleEl.querySelector("span").textContent = state.title || "";
   titleEl.style.opacity = state.title ? 1 : 0;
 
-  const people = [...room.remoteParticipants.values()].filter(p => isOn(p.identity));
+  const people = [...room.remoteParticipants.values()].filter(p => isOn(p.identity) && (!only || p.identity === only));
   people.forEach(ensureTile);
   [...tiles.keys()].forEach(id => { if (!people.some(p => p.identity === id)) removeTile(id); });
   people.sort((a, b) => tiles.get(a.identity).joined - tiles.get(b.identity).joined);
+  // Face cams first, then build cams in the same order as their owners
+  const faces = people.filter(p => !isBuildCam(p));
+  const ownerRank = (p) => { const i = faces.findIndex(f => f.identity === info(p).owner); return i < 0 ? 99 : i; };
+  const builds = people.filter(isBuildCam).sort((a, b) => ownerRank(a) - ownerRank(b));
+  people.length = 0; people.push(...faces, ...builds);
 
   const top = state.title ? 110 : PAD;
   const area = { x: PAD, y: top, w: W - PAD * 2, h: H - top - PAD };
   let rects;
-  const spot = state.layout === "spotlight" ? people.findIndex(p => p.identity === state.spotlight) : -1;
+  if (only) rects = [{ x: 0, y: 0, w: W, h: H }];          // single camera fills the whole source
+  const spot = only ? -1 : state.layout === "spotlight" ? people.findIndex(p => p.identity === state.spotlight) : -1;
   if (spot >= 0 && people.length > 1) {
     const [sp] = people.splice(spot, 1); people.unshift(sp);
     const m = people.length - 1;
@@ -172,7 +189,20 @@ function layout() {
     const big = { x: area.x + off, y: area.y + (area.h - bh) / 2, w: best.bigW, h: bh };
     const side = { x: big.x + best.bigW + GAP, y: area.y, w: best.sideW, h: area.h };
     rects = [big, ...gridRects(m, side)];
-  } else {
+  } else if (!only && faces.length && builds.length) {
+    // Two rows of groups: face cams on top, build cams below. The host's slider sets how big each row is.
+    const share = Math.min(80, Math.max(20, state.split ?? 50)) / 100;
+    const faceH = (area.h - GAP) * share, buildH = area.h - GAP - faceH;
+    const fr = gridRects(faces.length, { x: area.x, y: area.y, w: area.w, h: faceH });
+    const br = gridRects(builds.length, { x: area.x, y: area.y, w: area.w, h: buildH });
+    // Stack the two rows snugly and center them, so there's no empty gap between faces and builds
+    const span = (rs) => { const t = Math.min(...rs.map(r => r.y)), b = Math.max(...rs.map(r => r.y + r.h)); return { t, h: b - t }; };
+    const fs = span(fr), bs = span(br);
+    const startY = area.y + (area.h - (fs.h + GAP + bs.h)) / 2;
+    fr.forEach(r => r.y += startY - fs.t);
+    br.forEach(r => r.y += startY + fs.h + GAP - bs.t);
+    rects = [...fr, ...br];
+  } else if (!only) {
     rects = gridRects(people.length, area);
   }
 
@@ -182,6 +212,7 @@ function layout() {
     t.el.classList.toggle("small", r.w < 520);
     const camOn = p.isCameraEnabled;
     t.video.style.display = camOn ? "" : "none";
+    if (only) t.el.style.opacity = camOn ? "" : "0";
     t.el.querySelector(".off").style.display = camOn ? "none" : "flex";
     const nm = p.name || p.identity;
     t.el.querySelector(".off b").textContent = nm.slice(0, 1).toUpperCase();

@@ -101,7 +101,8 @@ Not sure where heikhub.com is registered? Search your email for "heikhub" and lo
 ### Joining (guests, and you)
 1. Open the invite link in **Chrome or Edge**.
 2. Type your name. **Use the same name every time**, because your OBS link is tied to it.
-3. Pick your camera and mic, then click **Connect**. If the host hasn't started yet, the page waits and the Connect button lights up when they do.
+3. Pick your camera, **camera quality**, and mic, then click **Connect**.
+   - **Standard (720p)** is easier on your internet. **High (1080p)** looks sharper when you're big on screen (alone, spotlighted, or popped out as a single camera) and uses about 3 Mbps more upload. If the host hasn't started yet, the page waits and the Connect button lights up when they do.
 4. **First time only:** add the grid to OBS.
    - **Drag** the orange "Drag me into OBS" box onto your OBS preview, **or**
    - In OBS: **+** → **Browser** → paste the link → Width `1920`, Height `1080` → OK.
@@ -109,6 +110,42 @@ Not sure where heikhub.com is registered? Search your email for "heikhub" and lo
 5. **Leave the join tab open** while live. It's what sends your camera. Minimizing it is fine.
 
 Next time, just open the invite link and click Connect. Your OBS source picks up the new session by itself.
+
+### Single camera links (great for 2-person streams)
+Instead of the whole grid, you can add **just one person's camera** and place it anywhere in your own layout.
+
+1. On your join page, look at **In the room** and click **📋 Camera link** next to that person.
+2. In OBS: **+** → **Browser** → paste the link → Width `1920`, Height `1080` → OK.
+3. Resize, crop (hold **Alt** while dragging an edge) and place it like any other camera.
+4. Tick **"Control audio via OBS"** on it. That source carries that person's voice.
+
+Good to know:
+- Like the grid link, these links **never change**, so set them up once.
+- **Don't put the full grid and single camera links in the same scene**, or viewers hear that person twice. Different scenes are fine.
+- For **yourself**, keep using your normal webcam source. It's instant, with no delay.
+- Want their name tag on it too? Add `&tag=1` to the end of the link.
+
+### About delay
+Voices and video go through the server, so there's a small delay, usually a fraction of a second. That's about the same as a Discord call, and conversation feels normal.
+
+One thing to know: in the **full grid**, your *own* tile also travels through the server. On your stream it can look a hair behind your voice, because your mic goes straight into OBS. Most viewers won't notice. If it bugs you, in OBS go to **Edit** → **Advanced Audio Properties** and set **Sync Offset** on your mic to about `200` ms. Adjust until your lips match your tile. With single camera links you don't have this issue, since you use your own webcam for yourself.
+
+### Build cameras (a second camera each, e.g. pointed at a Lego build)
+Each person can add a second, **video-only** camera. It has no mic and no sound, so voices never double up.
+
+1. Connect normally with your face camera first.
+2. On your join page, click **＋ Add a build camera**. A second tab opens.
+3. Type **the exact same name** as your main camera, pick your second camera, and click **Connect**.
+4. Keep **both** tabs open. Minimizing is fine.
+
+It shows up as "*YourName* · Build" and comes on screen automatically whenever you're on screen.
+
+**Layout:** face cams go on the top row and build cams on the bottom row. On the host panel, the **Face cams vs build cams** slider resizes both rows for everyone at once. In the middle (**Even**), every box is the same size.
+
+**Tips:**
+- Two webcams on one PC: if the second one says "busy or unavailable," plug it into a different USB port, ideally one on the back of the PC. Or pick **Standard (720p)** for one of them.
+- A phone works as a build camera too. Copy the address from the build-camera tab and open it on the phone, using the same name. Keep the phone plugged in.
+- A build camera can also be popped out on its own with **📋 Camera link**.
 
 ### ⚠️ Using OBS Virtual Camera (green screen, filters, frames)
 In the join page you can pick **OBS Virtual Camera** to send your camera with all your OBS effects. **Do this once first**, or the grid shows up inside itself like two mirrors facing each other:
@@ -144,6 +181,7 @@ Title, frame style, accent color and name tags change on every overlay at once.
 | "Camera busy or unavailable" | Another app (OBS, Discord) is using it. Use OBS Virtual Camera instead (see above). |
 | Grid shows inside itself / endless tunnel | Virtual Camera is sending your whole scene. Do the ⚠️ Virtual Camera steps above. |
 | Grid is blank in OBS | No session is running, or nobody's been admitted yet. It fills in by itself. Still blank? Right-click the source → **Refresh**. |
+| Hearing someone twice | You have the grid and their single camera link in the same scene. Remove one. |
 | My camera disappeared from the grid | You changed your name. Use the exact same name as before, or set up OBS again with your new link. |
 | Echo / hearing yourself | Someone isn't wearing headphones, or switch the session's voice to "Discord / other". |
 | Viewers can't hear the others | Tick **"Control audio via OBS"** on the Browser source and check its slider in the OBS audio mixer. |

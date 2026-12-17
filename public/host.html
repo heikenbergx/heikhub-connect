@@ -53,6 +53,13 @@
         <div class="radio">
           <label><input type="checkbox" id="greenroom"> New people wait for me to admit them</label>
         </div>
+        <label for="split">Face cams vs build cams <small class="muted">(only matters when someone adds a build camera)</small></label>
+        <div class="row" style="gap:8px">
+          <small class="muted">Bigger builds</small>
+          <input type="range" id="split" min="20" max="80" step="5" style="flex:1;width:auto">
+          <small class="muted">Bigger faces</small>
+          <button class="small" id="splitEven">Even</button>
+        </div>
       </div>
     </div>
 
@@ -139,6 +146,7 @@ function fillSettings() {
   document.querySelectorAll("input[name=voice]").forEach(r => r.checked = (r.value === "on") === !!state.voice);
   $("theme").value = state.theme; $("accent").value = state.accent;
   $("names").checked = state.names !== false; $("greenroom").checked = !!state.greenroom;
+  if (document.activeElement !== $("split")) $("split").value = state.split ?? 50;
   document.documentElement.style.setProperty("--accent", state.accent);
 }
 $("saveTitle").onclick = () => patch({ title: $("title").value });
@@ -153,6 +161,8 @@ $("theme").onchange = () => patch({ theme: $("theme").value });
 $("accent").onchange = () => patch({ accent: $("accent").value });
 $("names").onchange = () => patch({ names: $("names").checked });
 $("greenroom").onchange = () => patch({ greenroom: $("greenroom").checked });
+$("split").onchange = () => patch({ split: Number($("split").value) });
+$("splitEven").onclick = () => patch({ split: 50 });
 $("admitAll").onclick = () => patch({ show: waitingIds() });
 
 $("copyInvite").onclick = () => LU.copy($("inviteUrl").value, $("copyInvite"));
@@ -171,6 +181,7 @@ $("endBtn").onclick = async () => {
   await act("end");
 };
 
+const isBuildCam = (p) => { try { return JSON.parse(p.metadata || "{}").kind === "build"; } catch { return false; } };
 const people = () => room ? [...room.remoteParticipants.values()] : [];
 const waitingIds = () => people().filter(p => !(state.onscreen || []).includes(p.identity)).map(p => p.identity);
 
@@ -185,13 +196,14 @@ function render() {
   $("noWait").classList.toggle("hide", wait.length > 0); $("noOn").classList.toggle("hide", live.length > 0);
   $("admitAll").classList.toggle("hide", wait.length < 2);
 
-  const status = (p) => `${p.isCameraEnabled ? "📷 camera on" : "🚫 camera off"}${state.voice ? (p.isMicrophoneEnabled ? " · 🎙 mic on" : " · 🔇 muted") : ""}`;
+  const status = (p) => isBuildCam(p) ? `${p.isCameraEnabled ? "📷 build camera on" : "🚫 build camera off"} · no sound`
+    : `${p.isCameraEnabled ? "📷 camera on" : "🚫 camera off"}${state.voice ? (p.isMicrophoneEnabled ? " · 🎙 mic on" : " · 🔇 muted") : ""}`;
   $("waiting").innerHTML = wait.map(p => {
     const id = esc(p.identity);
     return `<div class="person ${speaking.has(p.identity) ? "talking" : ""}">
       <div style="flex:1 1 100%;min-width:0"><div class="nm">${esc(p.name || p.identity)}</div><div class="st">${status(p)}</div></div>
       <button class="small primary" data-a="admit" data-id="${id}">✅ Admit</button>
-      ${state.voice ? `<button class="small" data-a="mute" data-id="${id}">Mute</button>` : ""}
+      ${state.voice && !isBuildCam(p) ? `<button class="small" data-a="mute" data-id="${id}">Mute</button>` : ""}
       <button class="small danger" data-a="remove" data-id="${id}">Remove</button>
     </div>`;
   }).join("");
@@ -204,7 +216,7 @@ function render() {
       <div style="flex:1 1 100%;min-width:0"><div class="nm">${esc(p.name || p.identity)}</div><div class="st">${status(p)}</div></div>
       <button class="small ${isSpot ? "on" : ""}" data-a="spot" data-id="${id}">⭐ Spotlight</button>
       <button class="small" data-a="offstage" data-id="${id}">To green room</button>
-      ${state.voice ? `<button class="small" data-a="mute" data-id="${id}">Mute</button>
+      ${state.voice && !isBuildCam(p) ? `<button class="small" data-a="mute" data-id="${id}">Mute</button>
       <span class="vol">🔊 <input type="range" min="0" max="100" step="5" value="${v}" data-id="${id}"> <span>${v}%</span></span>` : ""}
       <button class="small danger" data-a="remove" data-id="${id}">Remove</button>
     </div>`;

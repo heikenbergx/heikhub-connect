@@ -1,6 +1,6 @@
 {
   "name": "heikhub-connect",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "HeikHub Connect - multi-streamer camera rooms for OBS",
   "main": "server.js",
   "scripts": {

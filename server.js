@@ -41,6 +41,7 @@ const DEFAULT_STATE = {
   theme: "dark",        // "dark", "light" or "clear"
   accent: "#ff5a1f",
   names: true,          // show name tags
+  split: 50,            // with build cams: share of the screen for face cams (20–80). 50 = all boxes the same size
   onscreen: [],         // identities shown on the overlay
   volumes: {}           // identity -> 0..100
 };
@@ -103,7 +104,7 @@ app.post("/api/session", async (req, res) => {
         name: room,
         emptyTimeout: 60 * 30,
         departureTimeout: 60 * 5,
-        maxParticipants: MAX_PEOPLE * 2 + 8, // each person = camera page + OBS overlay
+        maxParticipants: MAX_PEOPLE * (MAX_PEOPLE + 1) + 10, // each person: camera page + grid + a single-camera source for everyone else
         metadata: JSON.stringify(state)
       });
       cache.delete(room);
@@ -143,21 +144,27 @@ app.get("/api/token", async (req, res) => {
     if (!info) return res.status(404).json({ error: "The session hasn't started yet.", waiting: true });
     let state = readState(info);
 
-    let identity, name, grant;
+    let identity, name, grant, metadata;
     if (role === "guest") {
       name = cleanName(req.query.name);
-      identity = slug(name);
-      if (!identity) return res.status(400).json({ error: "Please use a name with some letters or numbers." });
+      const owner = slug(name);
+      if (!owner) return res.status(400).json({ error: "Please use a name with some letters or numbers." });
+      // A "build" camera is a second, video-only camera that belongs to the same person
+      const isBuild = req.query.kind === "build";
+      identity = isBuild ? owner + "-build" : owner;
+      if (isBuild) { name = name + " · Build"; metadata = JSON.stringify({ kind: "build", owner }); }
       const people = visible(await rooms.listParticipants(room));
       if (people.length >= MAX_PEOPLE && !people.some(p => p.identity === identity))
         return res.status(403).json({ error: `This room is full (${MAX_PEOPLE} people max).` });
-      // The host's own camera, and everyone when the green room is off, go straight on screen
-      if ((isHost || !state.greenroom) && !state.onscreen.includes(identity)) {
+      // The host's own cameras, everyone when the green room is off,
+      // and a build camera whose owner is already on screen go straight on screen
+      if ((isHost || !state.greenroom || (isBuild && state.onscreen.includes(owner))) && !state.onscreen.includes(identity)) {
         state = readState(await getRoom(room, true));
         state.onscreen = [...new Set([...state.onscreen, identity])];
         await saveState(room, state);
       }
-      grant = { room, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: false };
+      // Build cameras only send video: they don't need to hear anyone
+      grant = { room, roomJoin: true, canPublish: true, canSubscribe: !isBuild, canPublishData: false };
     } else if (role === "overlay" || role === "host") {
       identity = role + "-" + crypto.randomBytes(4).toString("hex");
       name = role;
@@ -166,7 +173,7 @@ app.get("/api/token", async (req, res) => {
       return res.status(400).json({ error: "Unknown role." });
     }
 
-    const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, { identity, name, ttl: "12h" });
+    const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, { identity, name, ttl: "12h", ...(metadata ? { metadata } : {}) });
     at.addGrant(grant);
     const out = { token: await at.toJwt(), identity, url: LIVEKIT_URL, state };
     if (role === "host") out.pass = passFor(room);
@@ -197,6 +204,7 @@ app.post("/api/host/:action", async (req, res) => {
       if (["dark", "light", "clear"].includes(p.theme)) cur.theme = p.theme;
       if (typeof p.accent === "string" && /^#[0-9a-fA-F]{6}$/.test(p.accent)) cur.accent = p.accent;
       if (typeof p.names === "boolean") cur.names = p.names;
+      if (typeof p.split === "number" && p.split >= 20 && p.split <= 80) cur.split = Math.round(p.split);
       // on/off screen: "show" and "hide" lists of identities, applied to the latest state
       if (Array.isArray(p.show)) cur.onscreen = [...new Set([...cur.onscreen, ...p.show.map(String)])].slice(0, 60);
       if (Array.isArray(p.hide)) cur.onscreen = cur.onscreen.filter(id => !p.hide.includes(id));
