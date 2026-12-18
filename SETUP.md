@@ -137,6 +137,7 @@ Each person can add a second, **video-only** camera. It has no mic and no sound,
 2. On your join page, click **＋ Add a build camera**. A second tab opens.
 3. Type **the exact same name** as your main camera, pick your second camera, and click **Connect**.
 4. Keep **both** tabs open. Minimizing is fine.
+5. When you're done, **Leave** on your main tab turns off your build camera too, as long as it's open in the same browser. A build camera on a phone has its own **Turn off build camera** button. When the host sends you to the green room or removes you, your build camera goes with you.
 
 It shows up as "*YourName* · Build" and comes on screen automatically whenever you're on screen.
 
@@ -166,8 +167,13 @@ This also fixes the "camera busy" problem some webcams have when OBS is already 
 | **Mute** | Mutes their mic (they can unmute themselves) |
 | **Remove** | Kicks them out |
 | **End session for everyone** | Disconnects everyone. All links keep working next time |
+| **✏️ Customize** (on each box) | Rename the box, move or hide its name tag, or give it its own color (frame, talking glow and tag dot) |
 
 Title, frame style, accent color and name tags change on every overlay at once.
+
+**Name tag position** sets the corner for every box. A box's ✏️ Customize settings override it. For example, put build-cam tags at the top if your frame artwork covers the bottom corners.
+
+**Your setup is remembered.** Colors, tag positions, per-box settings and volumes are saved in the browser you host from, and re-applied when you start your next session from the home page. Per-box settings are tied to each person's name, so people need to use the same name every time.
 
 **About the green room:** people waiting there are connected, so other streamers can hear them through their headphones, but **viewers can't**. Their camera and voice only reach streams once you admit them.
 
@@ -181,6 +187,7 @@ Title, frame style, accent color and name tags change on every overlay at once.
 | "Camera busy or unavailable" | Another app (OBS, Discord) is using it. Use OBS Virtual Camera instead (see above). |
 | Grid shows inside itself / endless tunnel | Virtual Camera is sending your whole scene. Do the ⚠️ Virtual Camera steps above. |
 | Grid is blank in OBS | No session is running, or nobody's been admitted yet. It fills in by itself. Still blank? Right-click the source → **Refresh**. |
+| Overlay looks or acts like an old version | Right-click the source in OBS → **Refresh**. From v0.3.1 on, the overlay updates itself between sessions. |
 | Hearing someone twice | You have the grid and their single camera link in the same scene. Remove one. |
 | My camera disappeared from the grid | You changed your name. Use the exact same name as before, or set up OBS again with your new link. |
 | Echo / hearing yourself | Someone isn't wearing headphones, or switch the session's voice to "Discord / other". |

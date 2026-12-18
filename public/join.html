@@ -77,6 +77,9 @@
           <button id="buildBtn">＋ Add a build camera</button>
           <button id="leaveBtn" class="danger">Leave</button>
         </div>
+        <small class="muted" id="leaveNote">Leave also turns off your build camera, if it's open in this browser.</small>
+        <div class="row hide">
+        </div>
         <div class="msg" id="liveMsg"></div>
         <h2 style="margin-top:18px">In the room</h2>
         <small class="muted">Want just one person's camera in your own layout? Click <b>📋 Camera link</b> next to their name, then in OBS: <b>+</b> → <b>Browser</b> → paste → Width <b>1920</b>, Height <b>1080</b>. Resize and crop it however you like. These links never change either.</small>
@@ -102,6 +105,8 @@ const pass = LU.qs("pass") || "";
 const hostKey = LU.qs("key") || "";        // only present when the host opens this from the host panel
 // Build-camera mode: a second, video-only camera (e.g. pointed at your Lego build). No mic, no sound.
 const isBuild = LU.qs("cam") === "build";
+// Tabs in the same browser talk to each other, so leaving your main camera also turns off your build camera
+const tabs = ("BroadcastChannel" in window) ? new BroadcastChannel("hhc-" + roomName) : null;
 const KEY_CAM = isBuild ? "hhc-cam2" : "hhc-cam", KEY_Q = isBuild ? "hhc-quality2" : "hhc-quality";
 if (isBuild) {
   document.title = "Build camera — HeikHub Connect";
@@ -315,6 +320,7 @@ function wireRoomEvents() {
       else if (reason === DisconnectReason.ROOM_DELETED) { $("endTitle").textContent = "The host ended the session"; $("endSub").textContent = "Thanks for hanging out! Your OBS link will work again next time."; }
       else if (reason === DisconnectReason.DUPLICATE_IDENTITY) { $("endTitle").textContent = "You joined from somewhere else"; $("endSub").textContent = "Someone (probably you, in another tab) joined with the same name. Only one camera page per person."; }
       else if (reason !== DisconnectReason.CLIENT_INITIATED) { $("endTitle").textContent = "Connection lost"; $("endSub").textContent = "Check your internet and hit Rejoin."; }
+      else if (isBuild) { $("endTitle").textContent = "Build camera turned off"; $("endSub").textContent = leftBecauseMain ? "Your main camera left, so this one turned off too. You can close this tab." : "You can close this tab."; }
     });
 }
 
@@ -356,6 +362,8 @@ function showLive() {
   if (isBuild) {
     $("obsCard").classList.add("hide");
     $("buildBtn").classList.add("hide");
+    $("leaveNote").classList.add("hide");
+    $("leaveBtn").textContent = "Turn off build camera";
     $("liveTitle").textContent = "Build camera connected";
     $("liveSub").textContent = "Keep this tab open while you're live (minimizing is fine). Close it or click Leave to remove the build camera.";
     LU.msg($("stageMsg"), onScreen ? "Your build camera is on screen." : "Your build camera is waiting in the green room — it comes on screen when you do.", onScreen ? "ok" : "info");
@@ -385,7 +393,13 @@ $("camBtn").onclick = async () => {
 };
 $("micBtn").onclick = async () => { wantMic = !room.localParticipant.isMicrophoneEnabled; await syncVoice(); LU.msg($("liveMsg"), "", ""); };
 $("audioBtn").onclick = () => room.startAudio();
-$("leaveBtn").onclick = () => room.disconnect();
+let leftBecauseMain = false;
+function tellBuildTabToLeave() { if (!isBuild && tabs && myId) tabs.postMessage({ type: "main-left", owner: myId }); }
+$("leaveBtn").onclick = () => { tellBuildTabToLeave(); room.disconnect(); };
+window.addEventListener("pagehide", tellBuildTabToLeave); // closing the main tab counts as leaving
+if (tabs && isBuild) tabs.onmessage = (e) => {
+  if (e.data && e.data.type === "main-left" && room && myId === e.data.owner + "-build") { leftBecauseMain = true; room.disconnect(); }
+};
 
 function renderPeople() {
   if (!room) return;
@@ -396,7 +410,7 @@ function renderPeople() {
     <div class="person ${speaking.has(p.identity) ? "talking" : ""}">
       <span class="nm" style="flex:1">${esc(p.name || p.identity)}${p.isLocal ? " (you)" : ""}</span>
       <span class="pill ${on.has(p.identity) ? "on" : "wait"}">${on.has(p.identity) ? "on screen" : "green room"}</span>
-      <span class="st">${p.isCameraEnabled ? "📷" : "🚫📷"} ${voice ? (p.isMicrophoneEnabled ? "🎙" : "🔇") : ""}</span>
+      <span class="st">${p.isCameraEnabled ? "📷" : "🚫📷"} ${voice && !p.identity.endsWith("-build") ? (p.isMicrophoneEnabled ? "🎙" : "🔇") : ""}</span>
       ${p.isLocal ? "" : `<button class="small" data-cam="${esc(p.identity)}">📋 Camera link</button>`}
     </div>`).join("");
 }

@@ -48,7 +48,9 @@ $("start").onclick = async () => {
     const r = await LU.post("/api/session", {
       room, password: $("pw").value, title: $("title").value,
       voice: document.querySelector("input[name=voice]:checked").value === "on",
-      greenroom: $("greenroom").checked
+      greenroom: $("greenroom").checked,
+      // Look settings remembered from last time (colors, tag spots, per-box setup, volumes)
+      settings: (() => { try { return JSON.parse(LU.store.get("hhc-settings:" + room) || "null"); } catch { return null; } })()
     });
     LU.store.set("hhc-room", r.room);
     location.href = `/host?room=${r.room}&key=${r.hostKey}`;

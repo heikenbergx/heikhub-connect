@@ -25,7 +25,7 @@
     font-size:64px;font-weight:800;color:var(--accent);opacity:.9}
   .tile .off b{width:140px;height:140px;border-radius:50%;display:flex;align-items:center;justify-content:center;
     background:rgba(127,127,127,.15);border:4px solid var(--accent)}
-  .tile .tag{position:absolute;left:14px;bottom:14px;max-width:calc(100% - 28px);display:flex;align-items:center;gap:8px;
+  .tile .tag{--o:14px;position:absolute;max-width:calc(100% - 28px);display:flex;align-items:center;gap:8px;
     padding:6px 14px 6px 10px;border-radius:10px;background:var(--tagBg);color:var(--tagText);
     font-weight:700;font-size:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .tile .tag i{width:10px;height:10px;border-radius:50%;background:var(--accent);flex:none}
@@ -35,7 +35,11 @@
   body.solo .tile{border-radius:0;box-shadow:none !important;background:transparent;transition:opacity .4s}
   body.solo .tile .off, body.solo .tile .tag, body.solo #title{display:none !important}
   body.solo.showtag .tile .tag{display:flex !important}
-  .tile.small .tag{font-size:17px;padding:4px 10px 4px 8px;left:10px;bottom:10px}
+  .tile.small .tag{--o:10px;font-size:17px;padding:4px 10px 4px 8px}
+  /* Name tag corner: bottom-left (default), bottom-right, top-left, top-right */
+  .tile .tag.bl{left:var(--o);bottom:var(--o)} .tile .tag.br{right:var(--o);bottom:var(--o)}
+  .tile .tag.tl{left:var(--o);top:var(--o)}    .tile .tag.tr{right:var(--o);top:var(--o)}
+  .tile .tag.off-tag{display:none !important}
   .tile.small .off b{width:90px;height:90px;font-size:40px}
 </style>
 </head>
@@ -56,8 +60,13 @@ const W = 1920, H = 1080, PAD = 36, GAP = 22;
 
 let room = null, state = {}, tiles = new Map(); // identity -> {el, video, joined}
 
+let loadedVersion = null;
 async function connect() {
   try {
+    // Between sessions, check whether the app was updated. If so, reload so OBS never runs an old version.
+    const cfg = await (await fetch("/api/config", { cache: "no-store" })).json();
+    if (loadedVersion && cfg.version !== loadedVersion) return location.reload();
+    loadedVersion = cfg.version;
     const r = await fetch(`/api/token?role=overlay&room=${encodeURIComponent(roomName)}&pass=${encodeURIComponent(pass)}`);
     if (!r.ok) {
       // Session not started (or bad link). Wait quietly and try again — never show errors on stream.
@@ -92,7 +101,12 @@ async function connect() {
 function parse(m) { try { return JSON.parse(m || "{}"); } catch { return {}; } }
 const isOn = (id) => (state.onscreen || []).includes(id);
 // Build cameras are second, video-only cameras (e.g. pointed at a Lego build)
-function info(p) { try { return JSON.parse(p.metadata || "{}"); } catch { return {}; } }
+function info(p) {
+  let m = {}; try { m = JSON.parse(p.metadata || "{}"); } catch {}
+  // Backup: build cameras are always named "<owner>-build"
+  if (!m.kind && p.identity.endsWith("-build")) m = { kind: "build", owner: p.identity.slice(0, -6) };
+  return m;
+}
 const isBuildCam = (p) => info(p).kind === "build";
 
 // Only download what's needed: cameras of people on screen, and their voices (never your own)
@@ -116,7 +130,7 @@ function ensureTile(p) {
   if (tiles.has(p.identity)) return;
   const el = document.createElement("div");
   el.className = "tile";
-  el.innerHTML = `<video autoplay muted playsinline></video><div class="off"><b></b></div><div class="tag"><i></i><span></span><em class="mute"></em></div>`;
+  el.innerHTML = `<video autoplay muted playsinline></video><div class="off"><b></b></div><div class="tag bl"><i></i><span></span><em class="mute"></em></div>`;
   document.getElementById("stage").appendChild(el);
   tiles.set(p.identity, { el, video: el.querySelector("video"), joined: p.joinedAt ? +p.joinedAt : Date.now() });
   requestAnimationFrame(() => el.classList.add("in"));
@@ -216,8 +230,15 @@ function layout() {
     t.el.querySelector(".off").style.display = camOn ? "none" : "flex";
     const nm = p.name || p.identity;
     t.el.querySelector(".off b").textContent = nm.slice(0, 1).toUpperCase();
-    t.el.querySelector(".tag span").textContent = nm;
-    t.el.querySelector(".tag .mute").textContent = state.voice && !p.isMicrophoneEnabled ? "🔇" : "";
+    // Per-box settings from the host panel: custom label, tag corner, hide tag, box color
+    const box = (state.boxes || {})[p.identity] || {};
+    const tag = t.el.querySelector(".tag");
+    tag.className = "tag " + (box.corner || state.tagCorner || "bl") + (box.hideTag ? " off-tag" : "");
+    t.el.querySelector(".tag span").textContent = box.label || nm;
+    // A box color tints the frame, the talking glow and the dot on the name tag
+    if (box.color) { t.el.style.setProperty("--accent", box.color); t.el.style.setProperty("--tileLine", box.color); }
+    else { t.el.style.removeProperty("--accent"); t.el.style.removeProperty("--tileLine"); }
+    t.el.querySelector(".tag .mute").textContent = state.voice && !p.isMicrophoneEnabled && !isBuildCam(p) ? "🔇" : "";
   });
   talking();
 }

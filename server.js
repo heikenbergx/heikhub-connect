@@ -20,6 +20,7 @@ const APP_NAME = process.env.APP_NAME || "HeikHub Connect";
 const PORT = process.env.PORT || 3000;
 const MAX_PEOPLE = parseInt(process.env.MAX_PEOPLE || "9", 10);
 const IDLE_MINUTES = parseInt(process.env.IDLE_MINUTES || "20", 10); // close a room after this long with no cameras
+const VERSION = Date.now().toString(36); // changes every time Render restarts the app, so OBS overlays know to reload
 
 if (!LIVEKIT_URL || !LIVEKIT_API_KEY || !LIVEKIT_API_SECRET || !HOST_PASSWORD) {
   console.error("Missing a setting: LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET and HOST_PASSWORD are all required. See SETUP.md.");
@@ -42,6 +43,8 @@ const DEFAULT_STATE = {
   accent: "#ff5a1f",
   names: true,          // show name tags
   split: 50,            // with build cams: share of the screen for face cams (20–80). 50 = all boxes the same size
+  tagCorner: "bl",      // where name tags sit: tl, tr, bl, br
+  boxes: {},            // per-box custom settings: identity -> { label, corner, hideTag, color }
   onscreen: [],         // identities shown on the overlay
   volumes: {}           // identity -> 0..100
 };
@@ -70,9 +73,50 @@ async function getRoom(room, fresh) {
   return info;
 }
 function readState(roomInfo) {
-  try { return { ...DEFAULT_STATE, ...JSON.parse(roomInfo.metadata || "{}") }; }
-  catch { return { ...DEFAULT_STATE }; }
+  try { return { ...structuredClone(DEFAULT_STATE), ...JSON.parse(roomInfo.metadata || "{}") }; }
+  catch { return structuredClone(DEFAULT_STATE); }
 }
+
+// ---------- Settings changes (checked here so nothing weird gets saved) ----------
+const CORNERS = ["tl", "tr", "bl", "br"];
+const okId = (id) => typeof id === "string" && /^[a-z0-9-]{1,40}$/.test(id);
+function applyBox(cur, id, b) {
+  if (!okId(id) || !b || typeof b !== "object") return;
+  if (b.reset) { delete cur.boxes[id]; return; }
+  const box = { ...(cur.boxes[id] || {}) };
+  if (typeof b.label === "string") { const l = cleanName(b.label); if (l) box.label = l; else delete box.label; }
+  if ("corner" in b) { if (CORNERS.includes(b.corner)) box.corner = b.corner; else delete box.corner; }
+  if (typeof b.hideTag === "boolean") { if (b.hideTag) box.hideTag = true; else delete box.hideTag; }
+  if ("color" in b) { if (typeof b.color === "string" && /^#[0-9a-fA-F]{6}$/.test(b.color)) box.color = b.color; else delete box.color; }
+  if (Object.keys(box).length) cur.boxes[id] = box; else delete cur.boxes[id];
+}
+function applyPatch(cur, p) {
+  if (typeof p.title === "string") cur.title = cleanName(p.title).slice(0, 40);
+  if (typeof p.voice === "boolean") cur.voice = p.voice;
+  if (typeof p.greenroom === "boolean") cur.greenroom = p.greenroom;
+  if (p.layout === "grid" || p.layout === "spotlight") cur.layout = p.layout;
+  if ("spotlight" in p) cur.spotlight = p.spotlight ? String(p.spotlight).slice(0, 40) : null;
+  if (["dark", "light", "clear"].includes(p.theme)) cur.theme = p.theme;
+  if (typeof p.accent === "string" && /^#[0-9a-fA-F]{6}$/.test(p.accent)) cur.accent = p.accent;
+  if (typeof p.names === "boolean") cur.names = p.names;
+  if (typeof p.split === "number" && p.split >= 20 && p.split <= 80) cur.split = Math.round(p.split);
+  if (CORNERS.includes(p.tagCorner)) cur.tagCorner = p.tagCorner;
+  // on/off screen — a person's build camera always moves with them
+  const withBuild = (ids) => ids.map(String).flatMap(id => id.endsWith("-build") ? [id] : [id, id + "-build"]);
+  if (Array.isArray(p.show)) cur.onscreen = [...new Set([...cur.onscreen, ...withBuild(p.show)])].slice(0, 60);
+  if (Array.isArray(p.hide)) { const h = withBuild(p.hide); cur.onscreen = cur.onscreen.filter(id => !h.includes(id)); }
+  const setVol = (id, value) => {
+    const v = Math.max(0, Math.min(100, Math.round(Number(value))));
+    if (okId(id) && !Number.isNaN(v)) cur.volumes[id] = v;
+  };
+  if (p.volume && typeof p.volume.id === "string") setVol(p.volume.id, p.volume.value);
+  if (p.volumes && typeof p.volumes === "object") Object.entries(p.volumes).slice(0, 60).forEach(([id, v]) => setVol(id, v));
+  if (p.box && typeof p.box === "object") applyBox(cur, p.box.id, p.box);
+  if (p.boxes && typeof p.boxes === "object") Object.entries(p.boxes).slice(0, 60).forEach(([id, b]) => applyBox(cur, id, b));
+  return cur;
+}
+// Look settings the host panel remembers between sessions
+const REMEMBERED = ["theme", "accent", "names", "split", "tagCorner", "boxes", "volumes"];
 async function saveState(room, state) {
   await rooms.updateRoomMetadata(room, JSON.stringify(state));
   cache.delete(room);
@@ -86,7 +130,7 @@ app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"] })
 app.get("/vendor/livekit-client.js", (req, res) =>
   res.sendFile(path.join(__dirname, "node_modules", "livekit-client", "dist", "livekit-client.umd.js")));
 
-app.get("/api/config", (req, res) => res.json({ appName: APP_NAME, maxPeople: MAX_PEOPLE }));
+app.get("/api/config", (req, res) => res.json({ appName: APP_NAME, maxPeople: MAX_PEOPLE, version: VERSION }));
 
 // Start a session (or reopen the host panel if it's already running)
 app.post("/api/session", async (req, res) => {
@@ -96,7 +140,11 @@ app.post("/api/session", async (req, res) => {
     const room = roomOf(b.room);
     if (!validRoom(room)) return res.status(400).json({ error: "Room name: 3–20 letters, numbers or dashes." });
     if (!(await getRoom(room, true))) {
-      const state = { ...DEFAULT_STATE };
+      const state = structuredClone(DEFAULT_STATE);
+      if (b.settings && typeof b.settings === "object") {
+        const keep = {}; REMEMBERED.forEach(k => { if (k in b.settings) keep[k] = b.settings[k]; });
+        applyPatch(state, keep);
+      }
       state.title = cleanName(b.title).slice(0, 40);
       state.voice = b.voice !== false;
       state.greenroom = b.greenroom !== false;
@@ -151,6 +199,7 @@ app.get("/api/token", async (req, res) => {
       if (!owner) return res.status(400).json({ error: "Please use a name with some letters or numbers." });
       // A "build" camera is a second, video-only camera that belongs to the same person
       const isBuild = req.query.kind === "build";
+      if (!isBuild && owner.endsWith("-build")) return res.status(400).json({ error: "Names can't end in \"build\" — pick a different name." });
       identity = isBuild ? owner + "-build" : owner;
       if (isBuild) { name = name + " · Build"; metadata = JSON.stringify({ kind: "build", owner }); }
       const people = visible(await rooms.listParticipants(room));
@@ -194,24 +243,7 @@ app.post("/api/host/:action", async (req, res) => {
     const action = req.params.action;
 
     if (action === "state") {
-      const cur = readState(info);
-      const p = req.body.patch || {};
-      if (typeof p.title === "string") cur.title = cleanName(p.title).slice(0, 40);
-      if (typeof p.voice === "boolean") cur.voice = p.voice;
-      if (typeof p.greenroom === "boolean") cur.greenroom = p.greenroom;
-      if (p.layout === "grid" || p.layout === "spotlight") cur.layout = p.layout;
-      if ("spotlight" in p) cur.spotlight = p.spotlight ? String(p.spotlight).slice(0, 40) : null;
-      if (["dark", "light", "clear"].includes(p.theme)) cur.theme = p.theme;
-      if (typeof p.accent === "string" && /^#[0-9a-fA-F]{6}$/.test(p.accent)) cur.accent = p.accent;
-      if (typeof p.names === "boolean") cur.names = p.names;
-      if (typeof p.split === "number" && p.split >= 20 && p.split <= 80) cur.split = Math.round(p.split);
-      // on/off screen: "show" and "hide" lists of identities, applied to the latest state
-      if (Array.isArray(p.show)) cur.onscreen = [...new Set([...cur.onscreen, ...p.show.map(String)])].slice(0, 60);
-      if (Array.isArray(p.hide)) cur.onscreen = cur.onscreen.filter(id => !p.hide.includes(id));
-      if (p.volume && typeof p.volume.id === "string") {
-        const v = Math.max(0, Math.min(100, Math.round(Number(p.volume.value))));
-        if (!Number.isNaN(v)) cur.volumes[p.volume.id.slice(0, 40)] = v;
-      }
+      const cur = applyPatch(readState(info), req.body.patch || {});
       await saveState(room, cur);
       return res.json({ ok: true, state: cur });
     }
@@ -224,8 +256,9 @@ app.post("/api/host/:action", async (req, res) => {
     if (action === "remove") {
       const ident = String(req.body.identity || "");
       await rooms.removeParticipant(room, ident);
+      if (!ident.endsWith("-build")) await rooms.removeParticipant(room, ident + "-build").catch(() => {}); // their build camera too
       const cur = readState(info);
-      cur.onscreen = cur.onscreen.filter(id => id !== ident);
+      cur.onscreen = cur.onscreen.filter(id => id !== ident && id !== ident + "-build");
       await saveState(room, cur);
       return res.json({ ok: true });
     }

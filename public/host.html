@@ -44,6 +44,11 @@
           <input type="color" id="accent" title="Accent color">
           <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input type="checkbox" id="names"> Name tags</label>
         </div>
+        <label for="tagCorner">Name tag position (all boxes — each box can override it with ✏️ Customize)</label>
+        <select id="tagCorner" style="width:auto">
+          <option value="bl">Bottom left</option><option value="br">Bottom right</option>
+          <option value="tl">Top left</option><option value="tr">Top right</option>
+        </select>
         <label>Voice</label>
         <div class="radio">
           <label><input type="radio" name="voice" value="on"> Built-in voice</label>
@@ -131,8 +136,12 @@ let room = null, state = {}, pass = "";
   }
 })();
 
+// Your look settings (colors, tag spots, per-box setup, volumes) are remembered in this browser
+// and re-applied automatically the next time you start a session from the home page.
+const REMEMBERED = ["theme", "accent", "names", "split", "tagCorner", "boxes", "volumes"];
+function remember() { const keep = {}; REMEMBERED.forEach(k => keep[k] = state[k]); LU.store.set("hhc-settings:" + roomName, JSON.stringify(keep)); }
 async function patch(p) {
-  try { const r = await LU.post("/api/host/state", { room: roomName, key, patch: p }); state = r.state; fillSettings(); render(); }
+  try { const r = await LU.post("/api/host/state", { room: roomName, key, patch: p }); state = r.state; remember(); fillSettings(); render(); }
   catch (e) { LU.msg($("topMsg"), e.message, "err"); }
 }
 async function act(action, identity) {
@@ -147,6 +156,7 @@ function fillSettings() {
   $("theme").value = state.theme; $("accent").value = state.accent;
   $("names").checked = state.names !== false; $("greenroom").checked = !!state.greenroom;
   if (document.activeElement !== $("split")) $("split").value = state.split ?? 50;
+  $("tagCorner").value = state.tagCorner || "bl";
   document.documentElement.style.setProperty("--accent", state.accent);
 }
 $("saveTitle").onclick = () => patch({ title: $("title").value });
@@ -163,6 +173,7 @@ $("names").onchange = () => patch({ names: $("names").checked });
 $("greenroom").onchange = () => patch({ greenroom: $("greenroom").checked });
 $("split").onchange = () => patch({ split: Number($("split").value) });
 $("splitEven").onclick = () => patch({ split: 50 });
+$("tagCorner").onchange = () => patch({ tagCorner: $("tagCorner").value });
 $("admitAll").onclick = () => patch({ show: waitingIds() });
 
 $("copyInvite").onclick = () => LU.copy($("inviteUrl").value, $("copyInvite"));
@@ -181,13 +192,15 @@ $("endBtn").onclick = async () => {
   await act("end");
 };
 
-const isBuildCam = (p) => { try { return JSON.parse(p.metadata || "{}").kind === "build"; } catch { return false; } };
+const isBuildCam = (p) => { try { if (JSON.parse(p.metadata || "{}").kind === "build") return true; } catch {} return p.identity.endsWith("-build"); };
 const people = () => room ? [...room.remoteParticipants.values()] : [];
 const waitingIds = () => people().filter(p => !(state.onscreen || []).includes(p.identity)).map(p => p.identity);
 
 let dragging = false; // don't redraw the list while you're dragging a volume slider
+const openEditors = new Set(); // boxes whose ✏️ Customize panel is open
+function editing() { const a = document.activeElement; return a && a.closest && a.closest("#onscreen, #waiting") && /INPUT|SELECT/.test(a.tagName) && a.type !== "range"; }
 function render() {
-  if (!room || dragging) return;
+  if (!room || dragging || editing()) return;
   const on = new Set(state.onscreen || []);
   const speaking = new Set(room.activeSpeakers.map(p => p.identity));
   const all = people();
@@ -198,13 +211,45 @@ function render() {
 
   const status = (p) => isBuildCam(p) ? `${p.isCameraEnabled ? "📷 build camera on" : "🚫 build camera off"} · no sound`
     : `${p.isCameraEnabled ? "📷 camera on" : "🚫 camera off"}${state.voice ? (p.isMicrophoneEnabled ? " · 🎙 mic on" : " · 🔇 muted") : ""}`;
+  const boxes = state.boxes || {};
+  const title = (p) => {
+    const b = boxes[p.identity] || {};
+    const dot = b.color ? `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${b.color};margin-right:6px"></span>` : "";
+    return dot + esc(b.label || p.name || p.identity) + (b.label ? ` <small class="muted">(${esc(p.name || p.identity)})</small>` : "");
+  };
+  const customizeBtn = (id) => `<button class="small ${openEditors.has(id) ? "on" : ""}" data-a="custom" data-id="${esc(id)}">✏️ Customize</button>`;
+  const editor = (p) => {
+    if (!openEditors.has(p.identity)) return "";
+    const id = esc(p.identity), b = boxes[p.identity] || {};
+    const corner = (v, t) => `<option value="${v}" ${(b.corner || "") === v ? "selected" : ""}>${t}</option>`;
+    return `<div class="editor" style="flex:1 1 100%;display:grid;grid-template-columns:auto 1fr;gap:8px 10px;align-items:center;margin-top:6px;padding:10px;border-radius:10px;background:var(--panel)">
+      <small class="muted">Label</small>
+      <input type="text" maxlength="24" data-f="label" data-id="${id}" value="${esc(b.label || "")}" placeholder="${esc(p.name || p.identity)}">
+      <small class="muted">Name tag</small>
+      <div class="row" style="gap:8px">
+        <select data-f="corner" data-id="${id}" style="width:auto">${corner("", "Same as all boxes")}${corner("bl", "Bottom left")}${corner("br", "Bottom right")}${corner("tl", "Top left")}${corner("tr", "Top right")}</select>
+        <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input type="checkbox" data-f="hideTag" data-id="${id}" ${b.hideTag ? "checked" : ""}> Hide name tag</label>
+      </div>
+      <small class="muted">Box color</small>
+      <div class="row" style="gap:8px">
+        <input type="color" data-f="color" data-id="${id}" value="${b.color || state.accent || "#ff5a1f"}">
+        <small class="muted">${b.color ? "Custom color" : "Using the main accent color"}</small>
+        ${b.color ? `<button class="small" data-a="nocolor" data-id="${id}">Use main color</button>` : ""}
+      </div>
+      <span></span>
+      <div><button class="small" data-a="resetbox" data-id="${id}">Reset this box</button> <button class="small" data-a="custom" data-id="${id}">Done</button></div>
+    </div>`;
+  };
+
   $("waiting").innerHTML = wait.map(p => {
     const id = esc(p.identity);
     return `<div class="person ${speaking.has(p.identity) ? "talking" : ""}">
-      <div style="flex:1 1 100%;min-width:0"><div class="nm">${esc(p.name || p.identity)}</div><div class="st">${status(p)}</div></div>
+      <div style="flex:1 1 100%;min-width:0"><div class="nm">${title(p)}</div><div class="st">${status(p)}</div></div>
       <button class="small primary" data-a="admit" data-id="${id}">✅ Admit</button>
+      ${customizeBtn(p.identity)}
       ${state.voice && !isBuildCam(p) ? `<button class="small" data-a="mute" data-id="${id}">Mute</button>` : ""}
       <button class="small danger" data-a="remove" data-id="${id}">Remove</button>
+      ${editor(p)}
     </div>`;
   }).join("");
 
@@ -213,12 +258,14 @@ function render() {
     const id = esc(p.identity), isSpot = state.layout === "spotlight" && state.spotlight === p.identity;
     const v = vols[p.identity] ?? 100;
     return `<div class="person ${speaking.has(p.identity) ? "talking" : ""}">
-      <div style="flex:1 1 100%;min-width:0"><div class="nm">${esc(p.name || p.identity)}</div><div class="st">${status(p)}</div></div>
+      <div style="flex:1 1 100%;min-width:0"><div class="nm">${title(p)}</div><div class="st">${status(p)}</div></div>
       <button class="small ${isSpot ? "on" : ""}" data-a="spot" data-id="${id}">⭐ Spotlight</button>
       <button class="small" data-a="offstage" data-id="${id}">To green room</button>
+      ${customizeBtn(p.identity)}
       ${state.voice && !isBuildCam(p) ? `<button class="small" data-a="mute" data-id="${id}">Mute</button>
       <span class="vol">🔊 <input type="range" min="0" max="100" step="5" value="${v}" data-id="${id}"> <span>${v}%</span></span>` : ""}
       <button class="small danger" data-a="remove" data-id="${id}">Remove</button>
+      ${editor(p)}
     </div>`;
   }).join("");
 }
@@ -234,9 +281,23 @@ function onPeopleClick(e) {
   }
   if (b.dataset.a === "mute") act("mute", id);
   if (b.dataset.a === "remove" && confirm("Remove this person from the room?")) act("remove", id);
+  if (b.dataset.a === "custom") { openEditors.has(id) ? openEditors.delete(id) : openEditors.add(id); b.blur(); render(); }
+  if (b.dataset.a === "nocolor") patch({ box: { id, color: null } });
+  if (b.dataset.a === "resetbox") patch({ box: { id, reset: true } });
 }
-$("waiting").onclick = onPeopleClick;
-$("onscreen").onclick = onPeopleClick;
+// Saves a box setting as soon as you change it
+function onBoxChange(e) {
+  const el = e.target, f = el.dataset.f; if (!f) return;
+  const id = el.dataset.id;
+  const val = el.type === "checkbox" ? el.checked : el.value;
+  el.blur(); // lets the list redraw with the new setting
+  patch({ box: { id, [f]: val } });
+}
+["waiting", "onscreen"].forEach(list => {
+  $(list).onclick = onPeopleClick;
+  $(list).addEventListener("change", (e) => { if (e.target.type !== "range") onBoxChange(e); });
+  $(list).addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.dataset.f === "label") e.target.blur(); });
+});
 // Volume slider: show the number while dragging, save when you let go
 $("onscreen").addEventListener("input", (e) => { if (e.target.type === "range") e.target.nextElementSibling.textContent = e.target.value + "%"; });
 $("onscreen").addEventListener("pointerdown", (e) => { if (e.target.type === "range") dragging = true; });
