@@ -207,8 +207,23 @@ async function usePreviewCam(deviceId) {
   if (previewVideo) previewVideo.stop();
   try {
     previewVideo = await createLocalVideoTrack({ deviceId: deviceId || undefined, resolution: QUALITY[quality()].res() });
+    // If the chosen camera couldn't be opened, the browser quietly hands over a different one.
+    // Catch that instead of sending the wrong camera.
+    const actual = previewVideo.mediaStreamTrack.getSettings().deviceId;
+    if (deviceId && actual && actual !== deviceId) {
+      previewVideo.stop(); previewVideo = null;
+      $("preview").srcObject = null;
+      $("previewEmpty").classList.remove("hide");
+      $("previewEmpty").textContent = "That camera is busy";
+      LU.msg($("setupMsg"), "That camera is busy — it's probably open in OBS or another app. Close it there (in OBS: right-click the camera source → Properties → Deactivate), then pick it again here. Or choose a different camera.", "err");
+      return;
+    }
     previewVideo.attach($("preview"));
     $("previewEmpty").classList.add("hide");
+    // Build camera: warn if it's the same camera the main tab uses
+    if (isBuild && deviceId && deviceId === LU.store.get("hhc-cam"))
+      LU.msg($("setupMsg"), "Heads up: this is the same camera as your main (face) camera. Pick the one pointed at your build.", "info");
+    else LU.msg($("setupMsg"), "", "");
   } catch (e) {
     previewVideo = null;
     $("previewEmpty").classList.remove("hide");
@@ -247,6 +262,7 @@ $("name").addEventListener("keydown", e => { if (e.key === "Enter" && !$("connec
 $("connect").onclick = async () => {
   const name = $("name").value.trim();
   if (!name) return LU.msg($("setupMsg"), "Type your name first.", "err");
+  if (!previewVideo) return LU.msg($("setupMsg"), "No working camera picked yet. Choose a camera that shows a preview, then hit Connect.", "err");
   LU.store.set("hhc-name", name);
   $("connect").disabled = true;
   LU.msg($("setupMsg"), "Connecting…", "info");
