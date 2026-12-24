@@ -29,6 +29,7 @@
         <select id="quality">
           <option value="720">Standard (720p) — easier on your internet</option>
           <option value="1080">High (1080p) — sharper when you're big on screen</option>
+          <option value="game">Gameplay (720p) — smooth motion, for game feeds via OBS Virtual Camera</option>
         </select>
         <small class="muted">Want your green screen, filters or frame? In OBS click <b>Start Virtual Camera</b>, then pick "OBS Virtual Camera" here.</small>
         <div class="warn hide" id="vcamWarn">
@@ -38,6 +39,7 @@
         <div id="micWrap">
           <label for="mic">Microphone</label>
           <select id="mic"><option>Loading…</option></select>
+          <div class="micset" data-where="setup" style="margin-top:8px"></div>
         </div>
         <div class="msg info show" id="voiceNote"></div>
         <button class="primary big" id="connect" disabled>Connect</button>
@@ -74,10 +76,23 @@
           <button id="camBtn">📷 Camera on</button>
           <button id="micBtn">🎙 Mic on</button>
           <button id="audioBtn" class="hide primary">🔊 Click to hear others</button>
+          <button id="shareBtn">📄 Share instructions</button>
           <button id="buildBtn">＋ Add a build camera</button>
           <button id="leaveBtn" class="danger">Leave</button>
         </div>
+        <small class="muted" id="sendStats" style="display:block;margin-top:6px"></small>
         <small class="muted" id="leaveNote">Leave also turns off your build camera, if it's open in this browser.</small>
+        <details id="shareHelp" style="margin-top:8px"><summary class="muted" style="cursor:pointer;font-size:13px">How do I share instructions?</summary>
+          <ol class="steps" style="font-size:13px">
+            <li>Open your instructions first — a PDF in its own Chrome tab, or the Lego Builder app or website.</li>
+            <li>Click <b>📄 Share instructions</b> and pick that tab or window.</li>
+            <li>It shows up as a small window in the corner of your box on everyone's stream. Turn the pages there.</li>
+            <li id="shareWhere">Have a build camera? Share from your <b>build camera tab</b> so it lands in your build box.</li>
+          </ol>
+        </details>
+        <details id="micLive" style="margin-top:6px"><summary class="muted" style="cursor:pointer;font-size:13px">🎚 Mic settings</summary>
+          <div class="micset" data-where="live" style="margin-top:6px"></div>
+        </details>
         <div class="row hide">
         </div>
         <div class="msg" id="liveMsg"></div>
@@ -116,9 +131,45 @@ let voice = true, state = {}, roomOpen = false;
 // Camera quality settings. Smaller copies (simulcast layers) are sent too, so a small grid tile never downloads the big version.
 const QUALITY = {
   "720":  { res: () => VideoPresets.h720.resolution,  layers: () => [VideoPresets.h180, VideoPresets.h360], maxBitrate: 1_700_000 },
-  "1080": { res: () => VideoPresets.h1080.resolution, layers: () => [VideoPresets.h360, VideoPresets.h720], maxBitrate: 3_000_000 }
+  "1080": { res: () => VideoPresets.h1080.resolution, layers: () => [VideoPresets.h360, VideoPresets.h720], maxBitrate: 3_000_000 },
+  // Gameplay: one copy only (saves your processor), H.264 (usually encoded on the graphics card),
+  // more data for fast motion, and the frame rate is protected over sharpness.
+  "game":  { res: () => VideoPresets.h720.resolution, simulcast: false, maxBitrate: 4_000_000, codec: "h264", motion: true }
 };
 const quality = () => QUALITY[$("quality").value] ? $("quality").value : "720";
+// Mic processing done by the browser. Your OBS filters don't apply here — these do.
+const MIC_OPTS = [
+  ["ns",  "Background noise suppression", "Cuts steady noise like fans and keyboards.", true],
+  ["ec",  "Echo cancellation", "Stops others hearing themselves if someone isn't on headphones. Turn off for the most natural sound if everyone wears headphones.", true],
+  ["agc", "Auto volume", "Boosts quiet sounds automatically. Off is usually better for streamers — it picks up background noise.", false]
+];
+function micSetting(k) { const v = LU.store.get("hhc-mic-" + k); const d = MIC_OPTS.find(o => o[0] === k)[3]; return v === null ? d : v === "1"; }
+function micOpts() {
+  return { deviceId: $("mic").value || undefined, noiseSuppression: micSetting("ns"), echoCancellation: micSetting("ec"), autoGainControl: micSetting("agc") };
+}
+function drawMicSettings() {
+  document.querySelectorAll(".micset").forEach(box => {
+    box.innerHTML = MIC_OPTS.map(([k, label, help]) => `
+      <label style="margin:4px 0;display:flex;gap:8px;align-items:flex-start;color:var(--text);font-size:13px">
+        <input type="checkbox" data-mic="${k}" ${micSetting(k) ? "checked" : ""} style="margin-top:3px">
+        <span>${label}<br><small class="muted">${help}</small></span></label>`).join("");
+  });
+}
+document.addEventListener("change", async (e) => {
+  const k = e.target.dataset && e.target.dataset.mic; if (!k) return;
+  LU.store.set("hhc-mic-" + k, e.target.checked ? "1" : "0");
+  drawMicSettings();
+  if (room) await restartMic(); else if (!isBuild) await usePreviewMic($("mic").value);
+});
+// Apply new mic settings while connected by swapping in a fresh mic track
+async function restartMic() {
+  if (!room || isBuild || !voice || !wantMic) return;
+  const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+  if (pub && pub.track) await room.localParticipant.unpublishTrack(pub.track, true).catch(() => {});
+  await room.localParticipant.setMicrophoneEnabled(true, micOpts()).catch(() => {});
+  LU.msg($("liveMsg"), "Mic settings applied.", "ok");
+  updateButtons();
+}
 let previewVideo = null, previewAudio = null, room = null, myId = null, meterStop = null, wantMic = true;
 
 // ---------- Step 1: check room + load devices ----------
@@ -157,6 +208,7 @@ let devicesReady = false;
 function updateConnect() { $("connect").disabled = !(roomOpen && devicesReady); }
 
 function showVoiceNote() {
+  drawMicSettings();
   if (isBuild) {
     ["micWrap", "meterWrap", "meterLabel"].forEach(id => $(id).classList.add("hide"));
     $("voiceNote").innerHTML = "📷 <b>Build camera:</b> this sends a second camera only — no mic, no sound. Keep your main join tab open too.";
@@ -218,6 +270,7 @@ async function usePreviewCam(deviceId) {
       LU.msg($("setupMsg"), "That camera is busy — it's probably open in OBS or another app. Close it there (in OBS: right-click the camera source → Properties → Deactivate), then pick it again here. Or choose a different camera.", "err");
       return;
     }
+    if (QUALITY[quality()].motion) { try { previewVideo.mediaStreamTrack.contentHint = "motion"; } catch {} }
     previewVideo.attach($("preview"));
     $("previewEmpty").classList.add("hide");
     // Build camera: warn if it's the same camera the main tab uses
@@ -234,7 +287,7 @@ async function usePreviewMic(deviceId) {
   if (previewAudio) previewAudio.stop();
   if (meterStop) { meterStop(); meterStop = null; }
   try {
-    previewAudio = await createLocalAudioTrack({ deviceId: deviceId || undefined, echoCancellation: true, noiseSuppression: true });
+    previewAudio = await createLocalAudioTrack({ ...micOpts(), deviceId: deviceId || undefined });
     meterStop = runMeter(previewAudio.mediaStreamTrack, $("meter"));
   } catch { previewAudio = null; }
 }
@@ -291,10 +344,13 @@ $("connect").onclick = async () => {
       const q = QUALITY[quality()];
       await room.localParticipant.publishTrack(previewVideo, {
         source: Track.Source.Camera,
-        simulcast: true,
-        videoSimulcastLayers: q.layers(),
-        videoEncoding: { maxBitrate: q.maxBitrate, maxFramerate: 30 }
+        simulcast: q.simulcast !== false,
+        ...(q.layers ? { videoSimulcastLayers: q.layers() } : {}),
+        videoEncoding: { maxBitrate: q.maxBitrate, maxFramerate: 30 },
+        ...(q.codec ? { videoCodec: q.codec } : {}),
+        degradationPreference: "maintain-framerate"
       });
+      startSendStats();
       previewVideo.attach($("selfView"));
     }
     if (meterStop) { meterStop(); meterStop = null; }
@@ -319,6 +375,7 @@ function wireRoomEvents() {
     .on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach(el => el.remove()))
     .on(RoomEvent.AudioPlaybackStatusChanged, () => $("audioBtn").classList.toggle("hide", room.canPlaybackAudio))
     .on(RoomEvent.LocalTrackPublished, updateButtons)
+    .on(RoomEvent.LocalTrackUnpublished, updateButtons) // e.g. you clicked the browser's own "Stop sharing" bar
     .on(RoomEvent.TrackMuted, (pub, p) => { if (p.isLocal) { if (pub.kind === "audio") { wantMic = false; LU.msg($("liveMsg"), "The host muted your mic.", "info"); } } updateButtons(); renderPeople(); })
     .on(RoomEvent.TrackUnmuted, () => { updateButtons(); renderPeople(); })
     .on(RoomEvent.RoomMetadataChanged, async (m) => {
@@ -344,8 +401,7 @@ function wireRoomEvents() {
 async function syncVoice() {
   if (!room) return;
   if (isBuild) { updateButtons(); return; } // build camera: never sends or plays sound
-  await room.localParticipant.setMicrophoneEnabled(voice && wantMic,
-    { deviceId: $("mic").value || undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true }).catch(() => {});
+  await room.localParticipant.setMicrophoneEnabled(voice && wantMic, micOpts()).catch(() => {});
   room.remoteParticipants.forEach(p => p.audioTrackPublications.forEach(pub => pub.setSubscribed(voice)));
   updateButtons();
 }
@@ -375,6 +431,8 @@ function showLive() {
   $("dragLink").href = url + "&layer-width=1920&layer-height=1080"; // OBS reads these when you drop a link on it
   $("audioStep").classList.toggle("hide", !voice);
   $("micBtn").classList.toggle("hide", !voice || isBuild);
+  $("micLive").classList.toggle("hide", !voice || isBuild);
+  $("shareWhere").classList.toggle("hide", isBuild);
   if (isBuild) {
     $("obsCard").classList.add("hide");
     $("buildBtn").classList.add("hide");
@@ -394,12 +452,49 @@ $("buildBtn").onclick = () => {
 $("dragLink").onclick = (e) => { e.preventDefault(); LU.copy($("overlayUrl").value, null); LU.msg($("liveMsg"), "Link copied. Drag the box into OBS, or paste the link into a Browser source.", "ok"); };
 $("copyOverlay").onclick = () => LU.copy($("overlayUrl").value, $("copyOverlay"));
 
+// Share a window/tab (e.g. a PDF of build instructions). It shows as a corner inset in your box.
+$("shareBtn").onclick = async () => {
+  const lp = room.localParticipant;
+  try {
+    if (lp.isScreenShareEnabled) { await lp.setScreenShareEnabled(false); LU.msg($("liveMsg"), "Stopped sharing instructions.", "info"); }
+    else {
+      await lp.setScreenShareEnabled(true,
+        { audio: false, contentHint: "detail", resolution: { width: 1920, height: 1080, frameRate: 5 }, selfBrowserSurface: "exclude", surfaceSwitching: "include" },
+        { screenShareEncoding: { maxBitrate: 1_500_000, maxFramerate: 5 } });
+      LU.msg($("liveMsg"), "Sharing! It shows in the corner of your box. Turn pages in that tab or window.", "ok");
+    }
+  } catch (e) {
+    if (e && e.name !== "NotAllowedError") LU.msg($("liveMsg"), "Couldn't share that window. Try picking a Chrome tab instead.", "err");
+  }
+  updateButtons();
+};
+// Live readout of what your camera is actually sending, and what's holding it back
+let statsTimer = null;
+function startSendStats() {
+  clearInterval(statsTimer);
+  statsTimer = setInterval(async () => {
+    if (!room || room.state !== "connected") return;
+    const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+    if (!pub || !pub.track || !pub.track.getSenderStats) return;
+    let layers = [];
+    try { layers = (await pub.track.getSenderStats()) || []; } catch {}
+    const top = layers.filter(l => l.frameWidth).sort((a, b) => b.frameWidth - a.frameWidth)[0];
+    if (!top) { $("sendStats").textContent = ""; return; }
+    const fps = Math.round(top.framesPerSecond || 0);
+    const why = { cpu: " — ⚠️ slowed down by your PC's processor. Try Gameplay quality, or close other programs.",
+                  bandwidth: " — ⚠️ slowed down by your internet upload. Try a lower quality." }[top.qualityLimitationReason] || "";
+    $("sendStats").textContent = `Sending ${top.frameWidth}×${top.frameHeight} at ${fps} fps${why}`;
+    $("sendStats").style.color = why ? "#f6d59a" : "";
+  }, 2000);
+}
 function updateButtons() {
   if (!room) return;
   const lp = room.localParticipant;
   $("camBtn").textContent = lp.isCameraEnabled ? "📷 Camera on" : "📷 Camera off";
   $("camBtn").classList.toggle("on", !lp.isCameraEnabled);
   $("micBtn").textContent = lp.isMicrophoneEnabled ? "🎙 Mic on" : "🎙 Mic muted";
+  $("shareBtn").textContent = lp.isScreenShareEnabled ? "⏹ Stop sharing" : "📄 Share instructions";
+  $("shareBtn").classList.toggle("on", !!lp.isScreenShareEnabled);
   $("micBtn").classList.toggle("on", !lp.isMicrophoneEnabled);
 }
 $("camBtn").onclick = async () => {
